@@ -58,7 +58,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
   }, []);
 
   const fitView = useCallback(() => {
-    const pad = 68;
+    const pad = 48;
     const bw = Math.max(1, part.bbox.width);
     const bh = Math.max(1, part.bbox.height);
     const scaleX = Math.max(0.1, (size.w - pad * 2) / bw);
@@ -329,55 +329,58 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
   };
 
   return (
-    <div
-      ref={containerRef}
-      className="viewport-inner"
-      onWheel={handleWheel}
-      onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={stopDrag}
-      onMouseLeave={() => {
-        stopDrag();
-        setCursorMm(null);
-      }}
-      onDoubleClick={fitView}
-    >
-      <canvas ref={canvasRef} className="viewport-canvas" />
-
-      {/* Top-right floating viewport controls */}
-      <div className="viewport-toolbar">
-        <button
-          className={`vp-btn ${showGrid ? 'active' : ''}`}
-          onClick={() => setShowGrid((v) => !v)}
-          title="Grilă milimetrică"
-        >
-          <Grid size={14} strokeWidth={1.6} />
-          <span>Grilă</span>
-        </button>
-        <button
-          className={`vp-btn ${showSafeZone ? 'active' : ''}`}
-          onClick={() => setShowSafeZone((v) => !v)}
-          title="Afișează zona sigură (după margini perete și găuri)"
-        >
-          <ShieldAlert size={14} strokeWidth={1.6} />
-          <span>Zonă sigură</span>
-        </button>
-        <button
-          className={`vp-btn ${showDims ? 'active' : ''}`}
-          onClick={() => setShowDims((v) => !v)}
-          title="Cote gabarit"
-        >
-          <Ruler size={14} strokeWidth={1.6} />
-          <span>Cote</span>
-        </button>
-        <button className="vp-btn" onClick={fitView} title="Încadrează piesa (dublu-click)">
-          <Maximize2 size={14} strokeWidth={1.6} />
-          <span>Fit</span>
-        </button>
+    <div className="viewport-inner">
+      <div className="vp-header">
+        <span className="vp-title">2D DXF</span>
+        <div className="vp-tools">
+          <button
+            className={`vp-btn ${showGrid ? 'active' : ''}`}
+            onClick={() => setShowGrid((v) => !v)}
+            title="Grilă milimetrică"
+          >
+            <Grid size={12} strokeWidth={1.6} />
+            <span>Grilă</span>
+          </button>
+          <button
+            className={`vp-btn ${showSafeZone ? 'active' : ''}`}
+            onClick={() => setShowSafeZone((v) => !v)}
+            title="Afișează zona sigură (după margini perete și găuri)"
+          >
+            <ShieldAlert size={12} strokeWidth={1.6} />
+            <span>Zonă sigură</span>
+          </button>
+          <button
+            className={`vp-btn ${showDims ? 'active' : ''}`}
+            onClick={() => setShowDims((v) => !v)}
+            title="Cote gabarit"
+          >
+            <Ruler size={12} strokeWidth={1.6} />
+            <span>Cote</span>
+          </button>
+          <button className="vp-btn" onClick={fitView} title="Încadrează piesa (dublu-click)">
+            <Maximize2 size={12} strokeWidth={1.6} />
+            <span>Fit</span>
+          </button>
+        </div>
       </div>
 
-      {/* Bottom-left legend + cursor coordinates */}
-      <div className="viewport-legend">
+      <div
+        ref={containerRef}
+        className="vp-stage"
+        onWheel={handleWheel}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={stopDrag}
+        onMouseLeave={() => {
+          stopDrag();
+          setCursorMm(null);
+        }}
+        onDoubleClick={fitView}
+      >
+        <canvas ref={canvasRef} className="viewport-canvas" />
+      </div>
+
+      <div className="vp-footer">
         <span className="legend-item">
           <i className="swatch swatch-outer" /> Contur
         </span>

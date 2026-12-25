@@ -114,11 +114,11 @@ function loadPersistedState(): {
 }
 
 const PATTERNS: Array<{ id: PatternType; label: string; desc: string }> = [
-  { id: 'truss', label: 'Adaptive Truss', desc: 'Stil Lighten / FTC' },
-  { id: 'isogrid', label: 'Isogrid', desc: 'Triunghiuri uniforme' },
-  { id: 'hex', label: 'Hex Grid', desc: 'Fagure rigid' },
-  { id: 'rect', label: 'Rect Grid', desc: 'Grilă CNC' },
-  { id: 'offset', label: 'Full Pocket', desc: 'Un singur contur' },
+  { id: 'truss', label: 'Adaptive Truss', desc: 'Delaunay' },
+  { id: 'isogrid', label: 'Isogrid', desc: 'Triunghi' },
+  { id: 'hex', label: 'Hex Grid', desc: 'Fagure' },
+  { id: 'rect', label: 'Rect Grid', desc: 'CNC' },
+  { id: 'offset', label: 'Full Pocket', desc: 'Offset' },
 ];
 
 const THICKNESS_PRESETS = [
@@ -208,7 +208,7 @@ export function App() {
   const [params, setParams] = useState<PocketParams>(initial.snapshot.params);
   const [viewMode, setViewMode] = useState<ViewMode>(initial.viewMode);
   const [showAdvanced, setShowAdvanced] = useState(initial.showAdvanced);
-  const [showWarnings, setShowWarnings] = useState(false);
+  const [warningsDismissed, setWarningsDismissed] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -601,29 +601,33 @@ export function App() {
 
       {/* Main Content */}
       <div className="workspace">
-        {/* Left Parameter Sidebar */}
+        {/* Left Parameter Inspector */}
         <aside className="sidebar">
+          <div className="inspector-titlebar">
+            <span>Parametri pocket</span>
+            <button
+              className="reset-link"
+              onClick={handleResetAllParams}
+              title="Resetează toți parametrii"
+            >
+              <RotateCcw size={11} strokeWidth={1.6} />
+              <span>Reset</span>
+            </button>
+          </div>
+
           <div className="section">
             <div className="section-header">
-              <span>Model pocket</span>
-              <button
-                className="reset-link"
-                onClick={handleResetAllParams}
-                title="Resetează toți parametrii"
-              >
-                <RotateCcw size={12} strokeWidth={1.6} />
-                <span>Reset</span>
-              </button>
+              <span>Model</span>
             </div>
-            <div className="pattern-grid">
+            <div className="pattern-list">
               {PATTERNS.map((pt) => (
                 <button
                   key={pt.id}
-                  className={`pattern-btn ${pt.id === 'truss' ? 'pattern-btn-wide' : ''} ${params.pattern === pt.id ? 'active' : ''}`}
+                  className={`pattern-row ${params.pattern === pt.id ? 'active' : ''}`}
                   onClick={() => updateParam('pattern', pt.id)}
                 >
-                  <span className="pattern-name">{pt.label}</span>
-                  <span className="pattern-desc">{pt.desc}</span>
+                  <span className="pattern-row-name">{pt.label}</span>
+                  <span className="pattern-row-hint">{pt.desc}</span>
                 </button>
               ))}
             </div>
@@ -871,14 +875,12 @@ export function App() {
 
           {(viewMode === '2d' || viewMode === 'split') && (
             <section className="viewport-pane">
-              <span className="viewport-badge">2D DXF</span>
               <Canvas2D part={activePart} result={result} params={params} />
             </section>
           )}
 
           {(viewMode === '3d' || viewMode === 'split') && (
             <section className="viewport-pane">
-              <span className="viewport-badge">3D STL</span>
               <Viewer3D part={activePart} result={result} params={params} />
             </section>
           )}
@@ -913,35 +915,45 @@ export function App() {
           </div>
         </div>
 
-        <div>
-          {allWarnings.length > 0 && (
-            <button
-              className="warn-trigger"
-              onClick={() => setShowWarnings((v) => !v)}
-            >
-              <AlertTriangle size={14} strokeWidth={1.6} />
-              <span>
-                {allWarnings.length} {allWarnings.length === 1 ? 'atenționare' : 'atenționări'}
-              </span>
-            </button>
-          )}
-        </div>
+        {allWarnings.length > 0 && (
+          <button
+            className={`warn-trigger ${!warningsDismissed ? 'open' : ''}`}
+            onClick={() => setWarningsDismissed((v) => !v)}
+            title="Afișează / ascunde atenționările"
+          >
+            <AlertTriangle size={12} strokeWidth={1.8} />
+            <span>
+              {allWarnings.length} {allWarnings.length === 1 ? 'atenționare' : 'atenționări'}
+            </span>
+          </button>
+        )}
       </footer>
 
-      {showWarnings && allWarnings.length > 0 && (
-        <div className="warn-popover">
-          <div className="section-header">
-            <span>Atenționări geometrie</span>
-            <button className="error-close" onClick={() => setShowWarnings(false)}>
+      {/* Persistent Red Corner Warning Overlay (always visible until × is clicked) */}
+      {allWarnings.length > 0 && !warningsDismissed && (
+        <aside className="warn-corner" role="alert" aria-live="polite">
+          <div className="warn-corner-head">
+            <span className="warn-corner-title">
+              <AlertTriangle size={13} strokeWidth={2} />
+              <span>
+                Atenționări ({allWarnings.length})
+              </span>
+            </span>
+            <button
+              className="warn-corner-close"
+              onClick={() => setWarningsDismissed(true)}
+              aria-label="Închide atenționările"
+              title="Închide (poți redeschide din bara de jos)"
+            >
               ×
             </button>
           </div>
-          <ul>
+          <ul className="warn-corner-list">
             {allWarnings.map((w, i) => (
               <li key={i}>{w}</li>
             ))}
           </ul>
-        </div>
+        </aside>
       )}
 
       {isDragging && (

@@ -201,27 +201,30 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({ part, result, params }) => {
 
   return (
     <div className="viewport-inner">
-      <div ref={mountRef} className="viewport-three" />
-
-      <div className="viewport-toolbar">
-        <button
-          className={`vp-btn ${wireframe ? 'active' : ''}`}
-          onClick={() => setWireframe((v) => !v)}
-          title="Comută wireframe"
-        >
-          <Box size={14} strokeWidth={1.6} />
-          <span>Wireframe</span>
-        </button>
-        <button className="vp-btn" onClick={resetCamera} title="Resetează camera 3D">
-          <Maximize2 size={14} strokeWidth={1.6} />
-          <span>Reset 3D</span>
-        </button>
+      <div className="vp-header">
+        <span className="vp-title">3D STL</span>
+        <div className="vp-tools">
+          <button
+            className={`vp-btn ${wireframe ? 'active' : ''}`}
+            onClick={() => setWireframe((v) => !v)}
+            title="Comută wireframe"
+          >
+            <Box size={12} strokeWidth={1.6} />
+            <span>Wireframe</span>
+          </button>
+          <button className="vp-btn" onClick={resetCamera} title="Resetează camera 3D">
+            <Maximize2 size={12} strokeWidth={1.6} />
+            <span>Reset 3D</span>
+          </button>
+        </div>
       </div>
 
-      <div className="viewport-legend">
-        <span className="legend-item">Stânga: rotire</span>
-        <span className="legend-item">Dreapta: pan</span>
-        <span className="legend-item">Scroll: zoom</span>
+      <div ref={mountRef} className="vp-stage" />
+
+      <div className="vp-footer">
+        <span className="legend-item">LMB: Rotire</span>
+        <span className="legend-item">RMB: Pan</span>
+        <span className="legend-item">Scroll: Zoom</span>
         <span className="cursor-readout">
           {params.thickness.toFixed(2)} mm  {params.mode === 'through' ? 'Through' : `Blind ${params.pocketDepth.toFixed(2)} mm`}
         </span>
