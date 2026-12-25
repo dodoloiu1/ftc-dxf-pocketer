@@ -114,6 +114,7 @@ export interface PocketParams {
   offsetX: number; // mm
   offsetY: number; // mm
   minPocketArea: number; // mm^2
+  endmillDia: number; // mm (for CNC fillet validation, 0 = disabled)
   unitOverride: UnitOverride;
   materialId: string;
 }
@@ -132,9 +133,98 @@ export const DEFAULT_PARAMS: PocketParams = {
   offsetX: 0,
   offsetY: 0,
   minPocketArea: 35,
+  endmillDia: 3.175,
   unitOverride: 'auto',
-  materialId: 'alu6061',
+  materialId: 'alu6082',
 };
+
+export interface EngineeringPreset {
+  id: string;
+  label: string;
+  desc: string;
+  patch: Partial<PocketParams>;
+}
+
+export const ENGINEERING_PRESETS: EngineeringPreset[] = [
+  {
+    id: 'cnc_std',
+    label: 'CNC 1/8"',
+    desc: 'Alu 6082 · freză 3.175 mm',
+    patch: {
+      materialId: 'alu6082',
+      thickness: 3.175,
+      mode: 'through',
+      wallMargin: 6.0,
+      holeMargin: 5.5,
+      ribWidth: 6.0,
+      cellSize: 40.0,
+      filletRadius: 2.5,
+      endmillDia: 3.175,
+      minPocketArea: 35,
+    },
+  },
+  {
+    id: 'cnc_heavy',
+    label: 'Heavy Duty',
+    desc: 'Alu 6082 · nervuri 8 mm',
+    patch: {
+      materialId: 'alu6082',
+      thickness: 4.762,
+      mode: 'through',
+      wallMargin: 7.0,
+      holeMargin: 7.0,
+      ribWidth: 8.0,
+      cellSize: 56.0,
+      filletRadius: 4.0,
+      endmillDia: 6.0,
+      minPocketArea: 120,
+    },
+  },
+  {
+    id: 'laser',
+    label: 'Laser / WJ',
+    desc: 'Tăiere fină · fillet 1.5 mm',
+    patch: {
+      materialId: 'alu6061',
+      thickness: 3.0,
+      mode: 'through',
+      wallMargin: 4.5,
+      holeMargin: 4.0,
+      ribWidth: 4.0,
+      cellSize: 34.0,
+      filletRadius: 1.5,
+      endmillDia: 0,
+      minPocketArea: 20,
+    },
+  },
+  {
+    id: 'print3d',
+    label: '3D Print',
+    desc: 'PETG · 4 mm pereți',
+    patch: {
+      materialId: 'petg',
+      thickness: 5.0,
+      mode: 'through',
+      wallMargin: 4.0,
+      holeMargin: 3.5,
+      ribWidth: 3.5,
+      cellSize: 28.0,
+      filletRadius: 1.5,
+      endmillDia: 0,
+      minPocketArea: 18,
+    },
+  },
+];
+
+export interface KeepoutBox {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export type CanvasTool = 'pan' | 'exclude' | 'keepout';
 
 export interface PocketStats {
   originalAreaMm2: number;
@@ -147,16 +237,20 @@ export interface PocketStats {
   savedWeightG: number;
   savedPercent: number;
   pocketCount: number;
+  cutLengthMm: number;
 }
 
 export interface PocketPolygon {
+  id: string; // stable centroid-based key for click-to-exclude
+  areaMm2: number;
   outer: Loop; // CCW outer boundary of material to remove
   islands: Loop[]; // CW solid bosses kept inside this pocket
 }
 
 export interface PocketResult {
   safeZones: PocketPolygon[]; // Allowed pocket region before pattern clipping (debug/overlay)
-  pockets: PocketPolygon[]; // Final rounded & filtered pocket regions
+  pockets: PocketPolygon[]; // Active final rounded & filtered pocket regions
+  excludedPockets: PocketPolygon[]; // Pockets manually disabled by user (solid material kept)
   solidAfter: PartRegion[]; // Exact remaining top-face solid (outer CCW, holes CW)
   stats: PocketStats;
   warnings: string[];

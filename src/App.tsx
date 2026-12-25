@@ -2,13 +2,18 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Box,
+  Check,
   ChevronDown,
   ChevronRight,
   Columns2,
+  Copy,
   CopyCheck,
   Download,
   FileCode2,
+  FileImage,
+  HelpCircle,
   Link2,
+  Monitor,
   Moon,
   Plus,
   Redo2,
@@ -22,7 +27,10 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_PARAMS,
+  ENGINEERING_PRESETS,
   MATERIAL_PRESETS,
+  type CanvasTool,
+  type KeepoutBox,
   type ParsedPart,
   type PatternType,
   type PocketParams,
@@ -31,9 +39,15 @@ import {
 import { parseDxfString } from './geometry/dxfParser';
 import { SAMPLE_PARTS } from './geometry/samples';
 import { computePockets } from './geometry/pocketEngine';
-import { buildPocketedDXF, buildPocketedSTL, downloadBlob } from './geometry/exporters';
+import {
+  buildPocketedDXF,
+  buildPocketedSTL,
+  buildPocketedSVG,
+  downloadBlob,
+} from './geometry/exporters';
 import { Canvas2D } from './components/Canvas2D';
 import { Viewer3D } from './components/Viewer3D';
+import { TutorialOverlay } from './components/TutorialOverlay';
 import './App.css';
 
 type ViewMode = '2d' | '3d' | 'split';
@@ -47,9 +61,11 @@ interface RawDxfData {
 interface WorkspaceTab {
   id: string;
   label: string;
-  sampleId: string | null; // null when custom DXF
+  sampleId: string | null;
   rawDxf: RawDxfData | null;
   params: PocketParams;
+  keepouts: KeepoutBox[];
+  excludedIds: string[];
 }
 
 interface WorkspaceSnapshot {
@@ -69,7 +85,7 @@ interface PersistedState {
 }
 
 const STORAGE_KEY = 'ilc-pocketer-state-v2';
-const LEGACY_STORAGE_KEY = 'ftc-pocketer-state-v1';
+const TOUR_DONE_KEY = 'ilc-pocketer-tour-done-v1';
 const MAX_HISTORY = 60;
 const COALESCE_MS = 450;
 const DEFAULT_SIDEBAR_WIDTH = 272;
@@ -98,18 +114,20 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function makeTabId(): string {
-  return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+function makeId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 function makeSampleTab(sampleId: string, params: PocketParams = DEFAULT_PARAMS): WorkspaceTab {
   const sp = SAMPLE_PARTS.find((s) => s.id === sampleId) ?? SAMPLE_PARTS[0];
   return {
-    id: makeTabId(),
+    id: makeId('tab'),
     label: sp.label,
     sampleId: sp.id,
     rawDxf: null,
     params: { ...params },
+    keepouts: [],
+    excludedIds: [],
   };
 }
 
@@ -119,6 +137,8 @@ function cloneSnapshot(s: WorkspaceSnapshot): WorkspaceSnapshot {
     tabs: s.tabs.map((t) => ({
       ...t,
       params: { ...t.params },
+      keepouts: t.keepouts.map((k) => ({ ...k })),
+      excludedIds: [...t.excludedIds],
     })),
   };
 }
@@ -145,109 +165,66 @@ function loadPersistedState(): {
 
   try {
     const rawV2 = window.localStorage.getItem(STORAGE_KEY);
-    if (rawV2) {
-      const data = JSON.parse(rawV2) as Partial<PersistedState>;
-      const validTabs: WorkspaceTab[] = [];
-      if (Array.isArray(data.tabs)) {
-        for (const t of data.tabs) {
-          if (!t || typeof t.id !== 'string') continue;
-          const params: PocketParams = { ...DEFAULT_PARAMS, ...(t.params ?? {}) };
-          if (t.rawDxf && typeof t.rawDxf.text === 'string' && typeof t.rawDxf.name === 'string') {
-            validTabs.push({
-              id: t.id,
-              label: typeof t.label === 'string' ? t.label : t.rawDxf.name,
-              sampleId: null,
-              rawDxf: { text: t.rawDxf.text, name: t.rawDxf.name },
-              params,
-            });
-          } else {
-            const sp =
-              SAMPLE_PARTS.find((s) => s.id === t.sampleId) ?? SAMPLE_PARTS[0];
-            validTabs.push({
-              id: t.id,
-              label: typeof t.label === 'string' ? t.label : sp.label,
-              sampleId: sp.id,
-              rawDxf: null,
-              params,
-            });
-          }
+    if (!rawV2) return fallback;
+    const data = JSON.parse(rawV2) as Partial<PersistedState>;
+    const validTabs: WorkspaceTab[] = [];
+    if (Array.isArray(data.tabs)) {
+      for (const t of data.tabs) {
+        if (!t || typeof t.id !== 'string') continue;
+        const params: PocketParams = { ...DEFAULT_PARAMS, ...(t.params ?? {}) };
+        const keepouts = Array.isArray(t.keepouts) ? t.keepouts : [];
+        const excludedIds = Array.isArray(t.excludedIds) ? t.excludedIds : [];
+        if (t.rawDxf && typeof t.rawDxf.text === 'string' && typeof t.rawDxf.name === 'string') {
+          validTabs.push({
+            id: t.id,
+            label: typeof t.label === 'string' ? t.label : t.rawDxf.name,
+            sampleId: null,
+            rawDxf: { text: t.rawDxf.text, name: t.rawDxf.name },
+            params,
+            keepouts,
+            excludedIds,
+          });
+        } else {
+          const sp = SAMPLE_PARTS.find((s) => s.id === t.sampleId) ?? SAMPLE_PARTS[0];
+          validTabs.push({
+            id: t.id,
+            label: typeof t.label === 'string' ? t.label : sp.label,
+            sampleId: sp.id,
+            rawDxf: null,
+            params,
+            keepouts,
+            excludedIds,
+          });
         }
       }
-
-      if (validTabs.length === 0) {
-        validTabs.push(defaultTab);
-      }
-
-      const activeTabId = validTabs.some((t) => t.id === data.activeTabId)
-        ? (data.activeTabId as string)
-        : validTabs[0].id;
-
-      return {
-        snapshot: { tabs: validTabs, activeTabId },
-        syncAll: Boolean(data.syncAll),
-        theme: data.theme === 'light' ? 'light' : 'dark',
-        viewMode:
-          data.viewMode === '2d' || data.viewMode === '3d' || data.viewMode === 'split'
-            ? data.viewMode
-            : 'split',
-        showAdvanced: Boolean(data.showAdvanced),
-        sidebarWidth:
-          typeof data.sidebarWidth === 'number' && Number.isFinite(data.sidebarWidth)
-            ? clamp(data.sidebarWidth, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
-            : DEFAULT_SIDEBAR_WIDTH,
-        splitRatio:
-          typeof data.splitRatio === 'number' && Number.isFinite(data.splitRatio)
-            ? clamp(data.splitRatio, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)
-            : DEFAULT_SPLIT_RATIO,
-      };
     }
 
-    // Migrate v1 state smoothly if present
-    const rawV1 = window.localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (rawV1) {
-      const old = JSON.parse(rawV1) as {
-        params?: Partial<PocketParams>;
-        sampleId?: string;
-        rawDxf?: RawDxfData | null;
-        viewMode?: ViewMode;
-        showAdvanced?: boolean;
-        sidebarWidth?: number;
-        splitRatio?: number;
-      };
-      const params: PocketParams = { ...DEFAULT_PARAMS, ...(old.params ?? {}) };
-      const tab: WorkspaceTab = old.rawDxf
-        ? {
-            id: makeTabId(),
-            label: old.rawDxf.name.replace(/\.dxf$/i, ''),
-            sampleId: null,
-            rawDxf: old.rawDxf,
-            params,
-          }
-        : makeSampleTab(old.sampleId ?? 'topplate', params);
-      return {
-        snapshot: { tabs: [tab], activeTabId: tab.id },
-        syncAll: false,
-        theme: 'dark',
-        viewMode:
-          old.viewMode === '2d' || old.viewMode === '3d' || old.viewMode === 'split'
-            ? old.viewMode
-            : 'split',
-        showAdvanced: Boolean(old.showAdvanced),
-        sidebarWidth:
-          typeof old.sidebarWidth === 'number'
-            ? clamp(old.sidebarWidth, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
-            : DEFAULT_SIDEBAR_WIDTH,
-        splitRatio:
-          typeof old.splitRatio === 'number'
-            ? clamp(old.splitRatio, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)
-            : DEFAULT_SPLIT_RATIO,
-      };
-    }
+    if (validTabs.length === 0) validTabs.push(defaultTab);
+    const activeTabId = validTabs.some((t) => t.id === data.activeTabId)
+      ? (data.activeTabId as string)
+      : validTabs[0].id;
+
+    return {
+      snapshot: { tabs: validTabs, activeTabId },
+      syncAll: Boolean(data.syncAll),
+      theme: data.theme === 'light' ? 'light' : 'dark',
+      viewMode:
+        data.viewMode === '2d' || data.viewMode === '3d' || data.viewMode === 'split'
+          ? data.viewMode
+          : 'split',
+      showAdvanced: Boolean(data.showAdvanced),
+      sidebarWidth:
+        typeof data.sidebarWidth === 'number' && Number.isFinite(data.sidebarWidth)
+          ? clamp(data.sidebarWidth, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+          : DEFAULT_SIDEBAR_WIDTH,
+      splitRatio:
+        typeof data.splitRatio === 'number' && Number.isFinite(data.splitRatio)
+          ? clamp(data.splitRatio, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)
+          : DEFAULT_SPLIT_RATIO,
+    };
   } catch {
     return fallback;
   }
-
-  return fallback;
 }
 
 function buildPartForTab(tab: WorkspaceTab): { part: ParsedPart; error: string | null } {
@@ -260,9 +237,8 @@ function buildPartForTab(tab: WorkspaceTab): { part: ParsedPart; error: string |
       );
       return { part, error: null };
     } catch (err) {
-      const sp = SAMPLE_PARTS[0];
       return {
-        part: sp.build(),
+        part: SAMPLE_PARTS[0].build(),
         error: err instanceof Error ? err.message : 'Eroare la citirea DXF.',
       };
     }
@@ -337,7 +313,28 @@ const ParamSlider: React.FC<ParamSliderProps> = ({
   );
 };
 
+function detectMobileDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const mobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+  const narrow = window.innerWidth < 860;
+  const touchTablet =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches &&
+    window.innerWidth <= 1024;
+  return mobileUA || narrow || touchTablet;
+}
+
 export function App() {
+  const [isMobile, setIsMobile] = useState<boolean>(() => detectMobileDevice());
+  const [linkCopied, setLinkCopied] = useState(false);
+
+  useEffect(() => {
+    const onResize = () => setIsMobile(detectMobileDevice());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const initialRef = useRef<ReturnType<typeof loadPersistedState> | null>(null);
   if (initialRef.current === null) {
@@ -350,6 +347,7 @@ export function App() {
   const [syncAll, setSyncAll] = useState<boolean>(initial.syncAll);
   const [theme, setTheme] = useState<ThemeMode>(initial.theme);
   const [viewMode, setViewMode] = useState<ViewMode>(initial.viewMode);
+  const [canvasTool, setCanvasTool] = useState<CanvasTool>('pan');
   const [showAdvanced, setShowAdvanced] = useState<boolean>(initial.showAdvanced);
   const [sidebarWidth, setSidebarWidth] = useState<number>(initial.sidebarWidth);
   const [splitRatio, setSplitRatio] = useState<number>(initial.splitRatio);
@@ -357,16 +355,32 @@ export function App() {
   const [resetSignal, setResetSignal] = useState<number>(0);
   const viewportAreaRef = useRef<HTMLElement>(null);
 
+  const [tourOpen, setTourOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(TOUR_DONE_KEY) !== '1';
+    } catch {
+      return false;
+    }
+  });
+
   const [warningsDismissed, setWarningsDismissed] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
-  // Sync theme attribute on document root
+  const closeTour = useCallback(() => {
+    setTourOpen(false);
+    try {
+      window.localStorage.setItem(TOUR_DONE_KEY, '1');
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  // Undo / Redo history across tabs & parameters
+  // Undo / Redo history
   const currentSnapRef = useRef<WorkspaceSnapshot>(initial.snapshot);
   const pastRef = useRef<WorkspaceSnapshot[]>([]);
   const futureRef = useRef<WorkspaceSnapshot[]>([]);
@@ -430,31 +444,44 @@ export function App() {
     syncHistoryMeta();
   }, [syncHistoryMeta]);
 
+  // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (
+      const isTextInput =
         target &&
         (target.tagName === 'TEXTAREA' ||
-          (target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'text'))
-      ) {
+          target.tagName === 'SELECT' ||
+          (target.tagName === 'INPUT' &&
+            ((target as HTMLInputElement).type === 'text' ||
+              (target as HTMLInputElement).type === 'number')));
+
+      if (e.ctrlKey || e.metaKey) {
+        if (e.altKey || (isTextInput && target?.tagName !== 'INPUT')) return;
+        const k = e.key.toLowerCase();
+        if (k === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          handleUndo();
+        } else if ((k === 'z' && e.shiftKey) || k === 'y') {
+          e.preventDefault();
+          handleRedo();
+        }
         return;
       }
+
+      if (isTextInput || tourOpen) return;
       const k = e.key.toLowerCase();
-      if (k === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        handleUndo();
-      } else if ((k === 'z' && e.shiftKey) || k === 'y') {
-        e.preventDefault();
-        handleRedo();
-      }
+      if (k === 'v') setCanvasTool('pan');
+      else if (k === 'x') setCanvasTool('exclude');
+      else if (k === 'k') setCanvasTool('keepout');
+      else if (k === 'f') setResetSignal((n) => n + 1);
+      else if (k === 'escape') setCanvasTool('pan');
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo]);
+  }, [handleUndo, handleRedo, tourOpen]);
 
-  // Persist everything to localStorage (debounced 200ms)
+  // Persist everything to localStorage
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const payload: PersistedState = {
@@ -470,7 +497,6 @@ export function App() {
       try {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       } catch {
-        // Fallback when raw DXFs exceed browser quota: persist settings & sample tabs
         try {
           const compactTabs = tabs.map((t) =>
             t.rawDxf ? makeSampleTab('topplate', t.params) : t
@@ -498,9 +524,10 @@ export function App() {
   );
   const params = activeTab.params;
 
-  const parsedCacheRef = useRef<Map<string, { key: string; out: { part: ParsedPart; error: string | null } }>>(
-    new Map()
-  );
+  const parsedCacheRef = useRef<
+    Map<string, { key: string; out: { part: ParsedPart; error: string | null } }>
+  >(new Map());
+
   const activeParsed = useMemo(() => {
     const cacheKey = `${activeTab.id}|${activeTab.sampleId ?? ''}|${activeTab.rawDxf?.name ?? ''}|${activeTab.rawDxf?.text.length ?? 0}|${activeTab.params.unitOverride}`;
     const hit = parsedCacheRef.current.get(activeTab.id);
@@ -511,7 +538,14 @@ export function App() {
   }, [activeTab]);
 
   const activePart = activeParsed.part;
-  const result = useMemo(() => computePockets(activePart, params), [activePart, params]);
+  const result = useMemo(
+    () =>
+      computePockets(activePart, params, {
+        keepouts: activeTab.keepouts,
+        excludedIds: activeTab.excludedIds,
+      }),
+    [activePart, params, activeTab.keepouts, activeTab.excludedIds]
+  );
 
   const allWarnings = useMemo(() => {
     const list = [...activePart.warnings, ...result.warnings];
@@ -522,16 +556,16 @@ export function App() {
   const activeMaterial =
     MATERIAL_PRESETS.find((m) => m.id === params.materialId) ?? MATERIAL_PRESETS[0];
 
-  // Compare style params between two tabs so users can visually see which tabs share the same look
   const styleSignature = (p: PocketParams) =>
     `${p.pattern}|${p.mode}|${p.thickness}|${p.pocketDepth}|${p.wallMargin}|${p.holeMargin}|${p.ribWidth}|${p.cellSize}|${p.filletRadius}|${p.angleDeg}|${p.materialId}`;
   const activeStyleSig = useMemo(() => styleSignature(params), [params]);
   const mismatchedCount = useMemo(
-    () => tabs.filter((t) => t.id !== activeTab.id && styleSignature(t.params) !== activeStyleSig).length,
+    () =>
+      tabs.filter((t) => t.id !== activeTab.id && styleSignature(t.params) !== activeStyleSig)
+        .length,
     [tabs, activeTab.id, activeStyleSig]
   );
 
-  // Update parameter on active tab OR all tabs when syncAll is enabled
   const updateParam = <K extends keyof PocketParams>(
     key: K,
     val: PocketParams[K],
@@ -541,14 +575,22 @@ export function App() {
     const targetTabs = syncAll
       ? curr.tabs.map((t) => ({ ...t, params: { ...t.params, [key]: val } }))
       : curr.tabs.map((t) =>
-          t.id === curr.activeTabId
-            ? { ...t, params: { ...t.params, [key]: val } }
-            : t
+          t.id === curr.activeTabId ? { ...t, params: { ...t.params, [key]: val } } : t
         );
     commitSnapshot(
       { tabs: targetTabs, activeTabId: curr.activeTabId },
       coalesce ? `${syncAll ? 'ALL' : curr.activeTabId}:${String(key)}` : undefined
     );
+  };
+
+  const applyPreset = (patch: Partial<PocketParams>) => {
+    const curr = currentSnapRef.current;
+    const targetTabs = syncAll
+      ? curr.tabs.map((t) => ({ ...t, params: { ...t.params, ...patch } }))
+      : curr.tabs.map((t) =>
+          t.id === curr.activeTabId ? { ...t, params: { ...t.params, ...patch } } : t
+        );
+    commitSnapshot({ tabs: targetTabs, activeTabId: curr.activeTabId });
   };
 
   const handleApplyParamsToAll = () => {
@@ -571,14 +613,54 @@ export function App() {
     commitSnapshot({ tabs: nextTabs, activeTabId: curr.activeTabId });
   };
 
+  // Manual 2D editing (per-tab keepouts & excluded pockets, undoable!)
+  const handleAddKeepout = (box: Omit<KeepoutBox, 'id'>) => {
+    const curr = currentSnapRef.current;
+    const item: KeepoutBox = { id: makeId('ko'), ...box };
+    commitSnapshot({
+      activeTabId: curr.activeTabId,
+      tabs: curr.tabs.map((t) =>
+        t.id === curr.activeTabId ? { ...t, keepouts: [...t.keepouts, item] } : t
+      ),
+    });
+  };
+
+  const handleToggleExcludePocket = (pocketId: string) => {
+    const curr = currentSnapRef.current;
+    commitSnapshot({
+      activeTabId: curr.activeTabId,
+      tabs: curr.tabs.map((t) => {
+        if (t.id !== curr.activeTabId) return t;
+        const exists = t.excludedIds.includes(pocketId);
+        return {
+          ...t,
+          excludedIds: exists
+            ? t.excludedIds.filter((id) => id !== pocketId)
+            : [...t.excludedIds, pocketId],
+        };
+      }),
+    });
+  };
+
+  const handleClearManualEdits = () => {
+    const curr = currentSnapRef.current;
+    commitSnapshot({
+      activeTabId: curr.activeTabId,
+      tabs: curr.tabs.map((t) =>
+        t.id === curr.activeTabId ? { ...t, keepouts: [], excludedIds: [] } : t
+      ),
+    });
+  };
+
   const handleResetViewport = () => {
     setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
     setSplitRatio(DEFAULT_SPLIT_RATIO);
     setViewMode('split');
+    setCanvasTool('pan');
     setResetSignal((n) => n + 1);
   };
 
-  // Multi-file DXF upload (opens each valid DXF in its own tab!)
+  // Multi-file DXF upload
   const loadDxfFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList).filter((f) => /\.dxf$/i.test(f.name));
     if (files.length === 0) {
@@ -597,11 +679,13 @@ export function App() {
         const text = await file.text();
         parseDxfString(text, file.name, baseParams.unitOverride);
         added.push({
-          id: makeTabId(),
+          id: makeId('tab'),
           label: file.name.replace(/\.dxf$/i, ''),
           sampleId: null,
           rawDxf: { text, name: file.name },
           params: { ...baseParams },
+          keepouts: [],
+          excludedIds: [],
         });
       } catch (err) {
         errors.push(
@@ -616,11 +700,7 @@ export function App() {
         activeTabId: added[added.length - 1].id,
       });
     }
-    if (errors.length > 0) {
-      setErrorMsg(errors.join(' | '));
-    } else {
-      setErrorMsg(null);
-    }
+    setErrorMsg(errors.length > 0 ? errors.join(' | ') : null);
   };
 
   const handleAddSampleTab = (sampleId: string) => {
@@ -629,17 +709,13 @@ export function App() {
     const baseParams =
       curr.tabs.find((t) => t.id === curr.activeTabId)?.params ?? DEFAULT_PARAMS;
     const newTab = makeSampleTab(sampleId, syncAll ? baseParams : DEFAULT_PARAMS);
-    commitSnapshot({
-      tabs: [...curr.tabs, newTab],
-      activeTabId: newTab.id,
-    });
+    commitSnapshot({ tabs: [...curr.tabs, newTab], activeTabId: newTab.id });
   };
 
   const handleCloseTab = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     const curr = currentSnapRef.current;
     if (curr.tabs.length <= 1) {
-      // Never leave workspace empty — reset to fresh default sample
       const fresh = makeSampleTab('topplate');
       commitSnapshot({ tabs: [fresh], activeTabId: fresh.id });
       return;
@@ -654,7 +730,7 @@ export function App() {
     commitSnapshot({ tabs: nextTabs, activeTabId: nextActive });
   };
 
-  // Single & Batch Exports
+  // Exports
   const handleExportDXF = () => {
     const dxf = buildPocketedDXF(activePart, result);
     downloadBlob(dxf, `${activePart.name}_pocketed.dxf`, 'application/dxf');
@@ -671,10 +747,18 @@ export function App() {
     }
   };
 
+  const handleExportSVG = () => {
+    const svg = buildPocketedSVG(activePart, result);
+    downloadBlob(svg, `${activePart.name}_pocketed.svg`, 'image/svg+xml');
+  };
+
   const handleExportAllDXF = () => {
     tabs.forEach((t, idx) => {
       const { part } = buildPartForTab(t);
-      const res = computePockets(part, t.params);
+      const res = computePockets(part, t.params, {
+        keepouts: t.keepouts,
+        excludedIds: t.excludedIds,
+      });
       const dxf = buildPocketedDXF(part, res);
       window.setTimeout(() => {
         downloadBlob(dxf, `${part.name}_pocketed.dxf`, 'application/dxf');
@@ -686,7 +770,10 @@ export function App() {
     tabs.forEach((t, idx) => {
       try {
         const { part } = buildPartForTab(t);
-        const res = computePockets(part, t.params);
+        const res = computePockets(part, t.params, {
+          keepouts: t.keepouts,
+          excludedIds: t.excludedIds,
+        });
         const stl = buildPocketedSTL(part, res, t.params);
         window.setTimeout(() => {
           downloadBlob(stl, `${part.name}_pocketed.stl`, 'model/stl');
@@ -699,7 +786,7 @@ export function App() {
     });
   };
 
-  // Panel splitters
+  // Splitters
   const startSidebarResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const startX = e.clientX;
@@ -756,12 +843,67 @@ export function App() {
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
-    if (e.dataTransfer.files?.length) {
-      void loadDxfFiles(e.dataTransfer.files);
-    }
+    if (e.dataTransfer.files?.length) void loadDxfFiles(e.dataTransfer.files);
   };
 
   const s = result.stats;
+  const hasManualEdits = activeTab.keepouts.length > 0 || activeTab.excludedIds.length > 0;
+
+  if (isMobile) {
+    const copyUrl = async () => {
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        setLinkCopied(true);
+        window.setTimeout(() => setLinkCopied(false), 2000);
+      } catch {
+        // ignore clipboard failure
+      }
+    };
+    return (
+      <div className="mobile-gate" role="alert">
+        <div className="mobile-gate-card">
+          <div className="mobile-gate-brand">
+            <img
+              src="./ilc-logo.png"
+              alt="ILC Robotix"
+              className="mobile-gate-logo"
+              width={36}
+              height={36}
+            />
+            <div className="mobile-gate-brand-text">
+              <div className="mobile-gate-brand-name">ILC Robotix</div>
+              <div className="mobile-gate-brand-sub">STL Pocketer</div>
+            </div>
+          </div>
+
+          <Monitor size={36} strokeWidth={1.5} className="mobile-gate-icon" />
+
+          <h1 className="mobile-gate-title">
+            Aplicația nu funcționează pe telefon sau dispozitive mobile
+          </h1>
+          <p className="mobile-gate-body">
+            Pentru editare DXF precisă, previzualizare 3D și export STL, deschide link-ul pe un laptop sau PC desktop.
+          </p>
+
+          <button className="btn btn-primary" onClick={() => void copyUrl()}>
+            {linkCopied ? (
+              <>
+                <Check size={14} strokeWidth={2} />
+                <span>Link copiat</span>
+              </>
+            ) : (
+              <>
+                <Copy size={14} strokeWidth={1.8} />
+                <span>Copiază link-ul</span>
+              </>
+            )}
+          </button>
+
+          <div className="mobile-gate-note">Recomandat: desktop ≥ 860 px</div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -770,7 +912,6 @@ export function App() {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {/* Hidden Multi-File Picker */}
       <input
         ref={fileInputRef}
         type="file"
@@ -798,7 +939,11 @@ export function App() {
             <span className="brand-sub">STL Pocketer</span>
           </div>
 
-          <button className="btn" onClick={() => fileInputRef.current?.click()}>
+          <button
+            className="btn"
+            data-tour="upload"
+            onClick={() => fileInputRef.current?.click()}
+          >
             <Upload size={14} strokeWidth={1.6} />
             <span>Încarcă DXF</span>
           </button>
@@ -850,14 +995,22 @@ export function App() {
           <button
             className="btn btn-quiet"
             onClick={handleResetViewport}
-            title="Resetează panourile (50/50, sidebar) și camerele 2D/3D"
+            title="Resetează panourile (50/50, sidebar) și camerele 2D/3D (F)"
           >
             <RefreshCcw size={13} strokeWidth={1.6} />
             <span>Reset viewport</span>
           </button>
         </div>
 
-        <div className="topbar-right">
+        <div className="topbar-right" data-tour="export">
+          <button
+            className="btn btn-icon btn-quiet"
+            onClick={() => setTourOpen(true)}
+            title="Deschide tutorialul rapid"
+            aria-label="Tutorial"
+          >
+            <HelpCircle size={15} strokeWidth={1.6} />
+          </button>
           <button
             className="btn btn-icon btn-quiet"
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -874,9 +1027,17 @@ export function App() {
           <span className="tb-sep" />
 
           <button
+            className="btn btn-icon"
+            onClick={handleExportSVG}
+            title="Descarcă SVG 1:1 (pentru portofoliu sau laser)"
+            aria-label="Export SVG"
+          >
+            <FileImage size={14} strokeWidth={1.6} />
+          </button>
+          <button
             className="btn"
             onClick={handleExportDXF}
-            title="Descarcă DXF pentru tab-ul activ (straturi OUTER, HOLES, POCKETS)"
+            title="Descarcă DXF pentru tab-ul activ (OUTER, HOLES, POCKETS)"
           >
             <FileCode2 size={14} strokeWidth={1.6} />
             <span>Export DXF</span>
@@ -893,7 +1054,7 @@ export function App() {
       </header>
 
       {/* Multi-File Document Tab Bar */}
-      <div className="tabbar">
+      <div className="tabbar" data-tour="tabs">
         <div className="tabs-scroll" role="tablist" aria-label="Fișiere deschise">
           {tabs.map((tab) => {
             const matched = styleSignature(tab.params) === activeStyleSig;
@@ -967,7 +1128,7 @@ export function App() {
             <button
               className="batch-btn"
               onClick={handleApplyParamsToAll}
-              title="Copiază setările tab-ului activ pe toate celelalte tab-uri deschise (Ctrl+Z anulează)"
+              title="Copiază setările tab-ului activ pe toate celelalte tab-uri"
             >
               <CopyCheck size={12} strokeWidth={1.6} />
               <span>Aplică pe toate</span>
@@ -976,11 +1137,6 @@ export function App() {
           <button
             className={`sync-toggle ${syncAll ? 'active' : ''}`}
             onClick={() => setSyncAll((v) => !v)}
-            title={
-              syncAll
-                ? 'Sincronizare activă: orice schimbare se aplică tuturor tab-urilor'
-                : 'Individual: schimbările se aplică doar tab-ului activ'
-            }
           >
             {syncAll ? (
               <Link2 size={12} strokeWidth={1.8} />
@@ -996,7 +1152,7 @@ export function App() {
               <button
                 className="batch-btn"
                 onClick={handleExportAllDXF}
-                title={`Descarcă toate cele ${tabs.length} DXF-uri cu pocket-uri`}
+                title={`Descarcă toate cele ${tabs.length} DXF-uri`}
               >
                 <FileCode2 size={11} strokeWidth={1.6} />
                 <span>Toate DXF</span>
@@ -1004,7 +1160,7 @@ export function App() {
               <button
                 className="batch-btn"
                 onClick={handleExportAllSTL}
-                title={`Descarcă toate cele ${tabs.length} STL-uri cu pocket-uri`}
+                title={`Descarcă toate cele ${tabs.length} STL-uri`}
               >
                 <Download size={11} strokeWidth={1.6} />
                 <span>Toate STL</span>
@@ -1016,21 +1172,17 @@ export function App() {
 
       {/* Main Content */}
       <div className="workspace">
-        {/* Left Parameter Inspector */}
         <aside
           className={`sidebar ${syncAll && tabs.length > 1 ? 'sync-active' : ''}`}
           style={{ width: `${sidebarWidth}px` }}
+          data-tour="inspector"
         >
           <div className="inspector-titlebar">
             <span>Parametri</span>
             <button
               className="reset-link"
               onClick={handleResetParams}
-              title={
-                syncAll
-                  ? 'Resetează parametrii pe toate tab-urile'
-                  : 'Resetează parametrii pentru tab-ul activ'
-              }
+              title="Resetează parametrii"
             >
               <RotateCcw size={11} strokeWidth={1.6} />
               <span>Reset</span>
@@ -1050,7 +1202,6 @@ export function App() {
                 <button
                   className={`scope-opt ${!syncAll ? 'active' : ''}`}
                   onClick={() => setSyncAll(false)}
-                  title="Modificările se aplică doar piesei active"
                 >
                   <Unlink2 size={12} strokeWidth={1.8} />
                   <span>Doar activ</span>
@@ -1058,7 +1209,6 @@ export function App() {
                 <button
                   className={`scope-opt ${syncAll ? 'active' : ''}`}
                   onClick={() => setSyncAll(true)}
-                  title="Orice slider modificat actualizează toate tab-urile simultan"
                 >
                   <Link2 size={12} strokeWidth={1.8} />
                   <span>Toate ({tabs.length})</span>
@@ -1068,7 +1218,6 @@ export function App() {
                 <button
                   className="scope-align-btn"
                   onClick={handleApplyParamsToAll}
-                  title="Copiază exact setările curente pe toate celelalte tab-uri pentru un aspect unitar (Ctrl+Z anulează)"
                 >
                   <CopyCheck size={12} strokeWidth={1.8} />
                   <span>
@@ -1079,6 +1228,24 @@ export function App() {
               )}
             </div>
           )}
+
+          <div className="section">
+            <div className="section-header">
+              <span>Preset rapid</span>
+            </div>
+            <div className="preset-grid">
+              {ENGINEERING_PRESETS.map((pr) => (
+                <button
+                  key={pr.id}
+                  className="preset-btn"
+                  onClick={() => applyPreset(pr.patch)}
+                  title={pr.desc}
+                >
+                  {pr.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <div className="section">
             <div className="section-header">
@@ -1216,6 +1383,16 @@ export function App() {
 
             {showAdvanced && (
               <>
+                <ParamSlider
+                  label="Diametru freză CNC"
+                  value={params.endmillDia}
+                  defaultValue={DEFAULT_PARAMS.endmillDia}
+                  min={0}
+                  max={12}
+                  step={0.125}
+                  onChange={(v, c) => updateParam('endmillDia', Math.max(0, v), c)}
+                />
+
                 {params.pattern !== 'offset' && (
                   <>
                     <ParamSlider
@@ -1328,7 +1505,6 @@ export function App() {
           </div>
         </aside>
 
-        {/* Sidebar ↔ Viewport Splitter */}
         <div
           className={`splitter ${activeSplitter === 'sidebar' ? 'dragging' : ''}`}
           role="separator"
@@ -1339,7 +1515,6 @@ export function App() {
           onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
         />
 
-        {/* Central Viewport Area */}
         <main className="viewport-area" ref={viewportAreaRef}>
           {errorMsg && (
             <div className="error-banner" role="alert">
@@ -1370,6 +1545,13 @@ export function App() {
                 params={params}
                 theme={theme}
                 resetSignal={resetSignal}
+                tool={canvasTool}
+                onToolChange={setCanvasTool}
+                keepouts={activeTab.keepouts}
+                onAddKeepout={handleAddKeepout}
+                onClearManualEdits={handleClearManualEdits}
+                onToggleExcludePocket={handleToggleExcludePocket}
+                hasManualEdits={hasManualEdits}
               />
             </section>
           )}
@@ -1413,6 +1595,10 @@ export function App() {
           <div className="stat-item">
             <span className="stat-k">Pocket-uri</span>
             <span className="stat-v">{s.pocketCount}</span>
+          </div>
+          <div className="stat-item">
+            <span className="stat-k">Tăiere CNC</span>
+            <span className="stat-v">{(s.cutLengthMm / 1000).toFixed(2)} m</span>
           </div>
           <div className="stat-item">
             <span className="stat-k">Greutate</span>
@@ -1466,6 +1652,8 @@ export function App() {
           </ul>
         </aside>
       )}
+
+      <TutorialOverlay open={tourOpen} onClose={closeTour} />
 
       {isDragging && (
         <div className="drop-overlay">

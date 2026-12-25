@@ -1,6 +1,7 @@
 import ClipperLib from 'clipper-lib';
 import {
   MATERIAL_PRESETS,
+  type KeepoutBox,
   type Loop,
   type ParsedPart,
   type PartRegion,
@@ -11,6 +12,28 @@ import {
 } from '../types';
 import { delaunayTriangulate } from './delaunay';
 import { absArea, computeBBox, ensureCCW, ensureCW, pointInPolygon } from './math';
+
+export interface PocketExtras {
+  keepouts?: KeepoutBox[];
+  excludedIds?: string[];
+}
+
+function loopPerimeter(loop: Loop): number {
+  let len = 0;
+  const n = loop.length;
+  for (let i = 0; i < n; i++) {
+    const a = loop[i];
+    const b = loop[(i + 1) % n];
+    len += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  return len;
+}
+
+function makePocketKey(outer: Loop): string {
+  const c = loopCentroid(outer);
+  // Quantize to 2 mm grid so tiny rounding changes keep exclusions stable
+  return `${Math.round(c.x / 2) * 2}_${Math.round(c.y / 2) * 2}`;
+}
 
 const SCALE = 1000; // 1 micron precision
 const ARC_TOLERANCE = 0.08 * SCALE; // smooth CNC fillet arcs
@@ -448,23 +471,53 @@ function exPolygonAreaMm2(ex: ClipperLib.ExPolygon): number {
   return Math.max(0, a / (SCALE * SCALE));
 }
 
-export function computePockets(part: ParsedPart, params: PocketParams): PocketResult {
+export function computePockets(
+  part: ParsedPart,
+  params: PocketParams,
+  extras: PocketExtras = {}
+): PocketResult {
   const warnings: string[] = [];
   const wallMargin = Math.max(0.5, params.wallMargin);
   const holeMargin = Math.max(0, params.holeMargin);
   const filletR = Math.max(0, params.filletRadius);
   const minArea = Math.max(0, params.minPocketArea);
+  const endmillDia = Math.max(0, params.endmillDia ?? 0);
   const thickness = Math.max(0.2, params.thickness);
   const effectiveDepth =
     params.mode === 'through'
       ? thickness
       : Math.max(0.1, Math.min(params.pocketDepth, thickness - 0.1));
+  const keepouts = extras.keepouts ?? [];
+  const excludedSet = new Set(extras.excludedIds ?? []);
 
   if (params.mode === 'blind' && params.pocketDepth >= thickness) {
     warnings.push(
       `Adâncimea pocket-ului (${params.pocketDepth.toFixed(2)} mm) ≥ grosimea plăcii (${thickness.toFixed(2)} mm). Folosește modul "Through" sau micșorează adâncimea.`
     );
   }
+
+  if (endmillDia > 0.2 && filletR < endmillDia * 0.5 - 0.02) {
+    warnings.push(
+      `Fillet-ul (${filletR.toFixed(2)} mm) e mai mic decât raza frezei (${(endmillDia * 0.5).toFixed(2)} mm pentru Ø${endmillDia.toFixed(2)} mm). Crește raza pentru frezare curată.`
+    );
+  }
+
+  const manualKeepoutPaths: CPaths = keepouts
+    .filter((k) => Math.abs(k.x2 - k.x1) > 0.5 && Math.abs(k.y2 - k.y1) > 0.5)
+    .map((k) => {
+      const minX = Math.min(k.x1, k.x2);
+      const maxX = Math.max(k.x1, k.x2);
+      const minY = Math.min(k.y1, k.y2);
+      const maxY = Math.max(k.y1, k.y2);
+      return toCPath(
+        ensureCCW([
+          { x: minX, y: minY },
+          { x: maxX, y: minY },
+          { x: maxX, y: maxY },
+          { x: minX, y: maxY },
+        ])
+      );
+    });
 
   // Build original solid Clipper paths & safe zone Clipper paths
   const originalSolidPaths: CPaths = [];
@@ -484,8 +537,8 @@ export function computePockets(part: ParsedPart, params: PocketParams): PocketRe
     }
 
     let safe = offsetPaths([outerPath], -wallMargin, ClipperLib.JoinType.jtRound);
+    const holeKeepouts: CPaths = [];
     if (region.holes.length > 0) {
-      const keepouts: CPaths = [];
       for (const h of region.holes) {
         const hCCW = ensureCCW(h);
         const hc = toCPath(hCCW);
@@ -493,11 +546,12 @@ export function computePockets(part: ParsedPart, params: PocketParams): PocketRe
           holeMargin > 0.05
             ? offsetPaths([hc], holeMargin, ClipperLib.JoinType.jtRound)
             : [hc];
-        keepouts.push(...expanded);
+        holeKeepouts.push(...expanded);
       }
-      if (keepouts.length > 0) {
-        safe = booleanPaths(safe, keepouts, ClipperLib.ClipType.ctDifference);
-      }
+    }
+    const combinedKeepouts = [...holeKeepouts, ...manualKeepoutPaths];
+    if (combinedKeepouts.length > 0) {
+      safe = booleanPaths(safe, combinedKeepouts, ClipperLib.ClipType.ctDifference);
     }
     allSafePaths.push(...safe);
   }
@@ -510,13 +564,18 @@ export function computePockets(part: ParsedPart, params: PocketParams): PocketRe
       const islands = ex.holes
         .map((h) => cleanLoop(h, false))
         .filter((l): l is Loop => l !== null);
-      return { outer, islands };
+      return {
+        id: makePocketKey(outer),
+        areaMm2: exPolygonAreaMm2(ex),
+        outer,
+        islands,
+      };
     })
     .filter((p): p is PocketPolygon => p !== null);
 
   if (safeZones.length === 0) {
     warnings.push(
-      'Zona sigură pentru pocket este goală. Încearcă să reduci "Margine perete" sau "Margine găuri".'
+      'Zona sigură pentru pocket este goală. Redu "Margine perete", "Margine găuri" sau șterge zonele solide.'
     );
   }
 
@@ -548,6 +607,7 @@ export function computePockets(part: ParsedPart, params: PocketParams): PocketRe
   const filletedEx = pathsToExPolygons(filletedPaths);
 
   const finalPockets: PocketPolygon[] = [];
+  const excludedPockets: PocketPolygon[] = [];
   const acceptedPocketPaths: CPaths = [];
   let droppedSlivers = 0;
 
@@ -563,7 +623,15 @@ export function computePockets(part: ParsedPart, params: PocketParams): PocketRe
       .map((h) => cleanLoop(h, false))
       .filter((l): l is Loop => l !== null && absArea(l) > 0.5);
 
-    finalPockets.push({ outer, islands });
+    const id = makePocketKey(outer);
+    const poly: PocketPolygon = { id, areaMm2: area, outer, islands };
+
+    if (excludedSet.has(id)) {
+      excludedPockets.push(poly);
+      continue;
+    }
+
+    finalPockets.push(poly);
     acceptedPocketPaths.push(toCPath(outer));
     for (const isl of islands) {
       acceptedPocketPaths.push(toCPath(isl));
@@ -605,12 +673,22 @@ export function computePockets(part: ParsedPart, params: PocketParams): PocketRe
 
   const pocketAreaMm2 = Math.max(0, originalAreaMm2 - finalTopAreaMm2);
 
+  // Total CNC / laser cut perimeter (outer + original holes + active pockets & islands)
+  let cutLengthMm = 0;
+  for (const reg of part.regions) {
+    cutLengthMm += loopPerimeter(reg.outer);
+    for (const h of reg.holes) cutLengthMm += loopPerimeter(h);
+  }
+  for (const pk of finalPockets) {
+    cutLengthMm += loopPerimeter(pk.outer);
+    for (const isl of pk.islands) cutLengthMm += loopPerimeter(isl);
+  }
+
   const mat = MATERIAL_PRESETS.find((m) => m.id === params.materialId) ?? MATERIAL_PRESETS[0];
   const originalVolumeMm3 = originalAreaMm2 * thickness;
   const removedVolumeMm3 = pocketAreaMm2 * effectiveDepth;
   const finalVolumeMm3 = Math.max(0, originalVolumeMm3 - removedVolumeMm3);
 
-  // 1 cm^3 = 1000 mm^3
   const originalWeightG = (originalVolumeMm3 / 1000) * mat.densityGcm3;
   const finalWeightG = (finalVolumeMm3 / 1000) * mat.densityGcm3;
   const savedWeightG = originalWeightG - finalWeightG;
@@ -619,6 +697,7 @@ export function computePockets(part: ParsedPart, params: PocketParams): PocketRe
   return {
     safeZones,
     pockets: finalPockets,
+    excludedPockets,
     solidAfter,
     stats: {
       originalAreaMm2,
@@ -631,6 +710,7 @@ export function computePockets(part: ParsedPart, params: PocketParams): PocketRe
       savedWeightG,
       savedPercent,
       pocketCount: finalPockets.length,
+      cutLengthMm,
     },
     warnings,
   };

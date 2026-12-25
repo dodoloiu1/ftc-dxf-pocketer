@@ -243,6 +243,34 @@ export function buildPocketedSTL(
   return out.buffer;
 }
 
+/** Export a clean 1:1 millimeter SVG (great for laser prep & engineering portfolio docs) */
+export function buildPocketedSVG(part: ParsedPart, result: PocketResult): string {
+  const { minX, maxY, width, height } = part.bbox;
+  const pad = 4;
+  const toPath = (loop: Loop) =>
+    loop
+      .map((p, i) => `${i === 0 ? 'M' : 'L'}${(p.x - minX).toFixed(3)},${(maxY - p.y).toFixed(3)}`)
+      .join(' ') + ' Z';
+
+  const outerD = part.regions.map((r) => toPath(r.outer)).join(' ');
+  const holesD = part.regions
+    .flatMap((r) => r.holes.map((h) => toPath(h)))
+    .join(' ');
+  const pocketsD = result.pockets
+    .flatMap((pk) => [toPath(pk.outer), ...pk.islands.map((isl) => toPath(isl))])
+    .join(' ');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${(width + pad * 2).toFixed(2)}mm" height="${(height + pad * 2).toFixed(2)}mm" viewBox="${-pad} ${-pad} ${(width + pad * 2).toFixed(3)} ${(height + pad * 2).toFixed(3)}">
+  <g fill="none" stroke-width="0.25" fill-rule="evenodd">
+    <path id="OUTER" d="${outerD}" stroke="#140b0c" />
+    ${holesD ? `<path id="HOLES" d="${holesD}" stroke="#5a2c2e" />` : ''}
+    ${pocketsD ? `<path id="POCKETS" d="${pocketsD}" stroke="#c2410c" />` : ''}
+  </g>
+</svg>
+`;
+}
+
 export function downloadBlob(content: BlobPart, filename: string, mime: string): void {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
