@@ -14,9 +14,17 @@ interface Viewer3DProps {
   part: ParsedPart;
   result: PocketResult;
   params: PocketParams;
+  theme: 'dark' | 'light';
+  resetSignal: number;
 }
 
-export const Viewer3D: React.FC<Viewer3DProps> = ({ part, result, params }) => {
+export const Viewer3D: React.FC<Viewer3DProps> = ({
+  part,
+  result,
+  params,
+  theme,
+  resetSignal,
+}) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [wireframe, setWireframe] = useState(false);
 
@@ -132,7 +140,7 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({ part, result, params }) => {
     ctx.controls.update();
   };
 
-  // Refit camera only when a different part loads
+  // Refit camera when a different part loads or global Reset viewport is clicked
   const lastPartRef = useRef<ParsedPart | null>(null);
   useEffect(() => {
     if (lastPartRef.current !== part) {
@@ -141,6 +149,36 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({ part, result, params }) => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [part]);
+
+  const lastResetRef = useRef(resetSignal);
+  useEffect(() => {
+    if (resetSignal !== lastResetRef.current) {
+      lastResetRef.current = resetSignal;
+      resetCamera();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetSignal]);
+
+  // Sync background & grid colors with Dark / Light theme
+  useEffect(() => {
+    const ctx = sceneRef.current;
+    if (!ctx) return;
+    const isDark = theme === 'dark';
+    ctx.scene.background = new THREE.Color(isDark ? '#0f0c0d' : '#f5f2f1');
+    ctx.scene.remove(ctx.grid);
+    ctx.grid.geometry.dispose();
+    const mats = Array.isArray(ctx.grid.material) ? ctx.grid.material : [ctx.grid.material];
+    mats.forEach((m) => m.dispose());
+    const nextGrid = new THREE.GridHelper(
+      500,
+      50,
+      isDark ? '#3a2c30' : '#cfc5c3',
+      isDark ? '#1e1719' : '#e5dfde'
+    );
+    nextGrid.position.y = -0.15;
+    ctx.scene.add(nextGrid);
+    ctx.grid = nextGrid;
+  }, [theme]);
 
   // Rebuild pocketed 3D mesh when part / result / material / wireframe change
   useEffect(() => {

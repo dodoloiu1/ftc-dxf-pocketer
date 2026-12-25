@@ -1,23 +1,17 @@
-# FTC DXF Pocketer
+# ILC Robotix STL Pocketer
 
-Aplicație web statică (100% client-side, gata de GitHub Pages) pentru **auto-lightening / pocketing** pe piese DXF de **FIRST Tech Challenge (FTC)**, FRC sau CNC.
+Aplicație web statică (100% client-side, GitHub Pages) realizată pentru **ILC Robotix** pentru **auto-lightening / pocketing** pe piese DXF de **FIRST Tech Challenge (FTC)**, FRC sau CNC.
 
-Încarci un fișier `.dxf`, ajustezi parametrii de pocket și descarci instant:
-- **DXF cu pocket-uri** (straturi separate: `OUTER`, `HOLES`, `POCKETS` — compatibil Onshape, Fusion 360, LightBurn, CAM)
-- **STL 3D binar** în milimetri (suportă atât pocket-uri **Through**, cât și **Blind** cu adâncime personalizată)
+Încarci unul sau mai multe fișiere `.dxf` în paralel (tab-uri separate), ajustezi parametrii individual sau sincronizat pe toate piesele și descarci instant:
+- **DXF cu pocket-uri** (straturi separate: `OUTER`, `HOLES`, `POCKETS`)
+- **STL 3D binar** în milimetri (mod **Through** sau **Blind**)
 
 ## Funcționalități
-- **Parser DXF real**: `LINE`, `ARC`, `CIRCLE`, `LWPOLYLINE`, `POLYLINE` (cu bulge), `ELLIPSE`, `SPLINE`, auto-detectare unități (`mm` / `inch`), îmbinare automată segmente deschise și clasificare ierarhică contur exterior / găuri.
-- **5 modele de pocketing**:
-  - `Adaptive Truss` (triangulare Delaunay stil *Lighten* — nervurile se conectează direct între găuri și colțuri, cu arce uniforme în jurul decupajelor mari!)
-  - `Isogrid` (triunghiuri echilaterale uniforme)
-  - `Hex Grid` (fagure)
-  - `Rect Grid` (dreptunghiuri CNC)
-  - `Full Pocket` (contur continuu cu insule/bosaje păstrate în jurul găurilor)
-- **Dublu-click pe orice slider** (sau pe eticheta lui) resetează instant parametrul la valoarea inițială.
-- **Parametri compleți**: grosime placă, mod `Through`/`Blind` + adâncime, margine perete, margine găuri, lățime nervură (`rib`), dimensiune celulă, rază **Fillet CNC**, unghi rotație, offset X/Y, arie minimă pocket.
-- **Previzualizare live**: **2D DXF** (pan/zoom, grilă mm, overlay zonă sigură, cote gabarit) + **3D STL** (Three.js cu `OrbitControls`, materiale PBR și wireframe) + mod **Split**.
-- **Calcul greutate în timp real** pentru Aluminiu 6061, Policarbonat, Delrin/POM, Carbon Fiber, PLA și PETG.
+- **Lucru în paralel (tab-uri):** încarcă mai multe DXF-uri simultan (drag & drop sau buton), comută între ele, alege **Individual** vs **Toate (N)** sau apasă **Aplică pe toate**, plus export batch (**Toate DXF** / **Toate STL**).
+- **Temă ILC Robotix** (`#5A2C2E` burgundy + `#B6B3D2` periwinkle) cu comutator **Dark / Light Mode**.
+- **5 modele de pocketing:** `Adaptive Truss` (Delaunay stil *Lighten*), `Isogrid`, `Hex Grid`, `Rect Grid`, `Full Pocket`.
+- **Materiale:** Aluminiu 6061, **Aluminiu 6082**, Policarbonat, Delrin/POM, Carbon Fiber, PLA, PETG.
+- **Workflow desktop CAD:** bare dockate, splittere redimensionabile (`sidebar ↔ viewport` și `2D ↔ 3D`), buton **Reset viewport**, **Undo/Redo** (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`), **dublu-click reset** pe fiecare slider, atenționări roșii persistente în colț și **salvare automată în `localStorage`**.
 
 ## Dezvoltare locală
 ```bash
@@ -25,6 +19,3 @@ npm install
 npm run dev
 npm run build
 ```
-
-## Deploy pe GitHub Pages
-Repository-ul include workflow-ul [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) care construiește și publică automat aplicația la fiecare push pe branch-ul `main` (cu `base: './'` în `vite.config.ts`).

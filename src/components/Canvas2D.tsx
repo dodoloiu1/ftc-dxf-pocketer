@@ -6,6 +6,8 @@ interface Canvas2DProps {
   part: ParsedPart;
   result: PocketResult;
   params: PocketParams;
+  theme: 'dark' | 'light';
+  resetSignal: number;
 }
 
 interface ViewState {
@@ -23,7 +25,13 @@ function traceLoop(ctx: CanvasRenderingContext2D, loop: Loop) {
   ctx.closePath();
 }
 
-export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
+export const Canvas2D: React.FC<Canvas2DProps> = ({
+  part,
+  result,
+  params,
+  theme,
+  resetSignal,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 800, h: 600 });
@@ -73,7 +81,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
     });
   }, [part.bbox, size.w, size.h]);
 
-  // Refit when part changes or container first mounts
+  // Refit when part changes or global Reset viewport is clicked
   const fittedPartRef = useRef<ParsedPart | null>(null);
   useEffect(() => {
     if (size.w > 50 && size.h > 50 && fittedPartRef.current !== part) {
@@ -81,6 +89,14 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
       fitView();
     }
   }, [part, size.w, size.h, fitView]);
+
+  const lastResetRef = useRef(resetSignal);
+  useEffect(() => {
+    if (resetSignal !== lastResetRef.current) {
+      lastResetRef.current = resetSignal;
+      fitView();
+    }
+  }, [resetSignal, fitView]);
 
   // Render scene
   useEffect(() => {
@@ -93,14 +109,52 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const isDark = theme === 'dark';
+    const colors = isDark
+      ? {
+          bg: '#0f0c0d',
+          gridMinor: 'rgba(242, 236, 238, 0.03)',
+          gridMajor: 'rgba(242, 236, 238, 0.08)',
+          axis: 'rgba(242, 236, 238, 0.2)',
+          plate: '#1f191b',
+          safeFill: 'rgba(182, 179, 210, 0.06)',
+          safeStroke: 'rgba(182, 179, 210, 0.45)',
+          pocketCut: '#0f0c0d',
+          pocketBlind: '#171214',
+          pocketStroke: '#b6b3d2',
+          pocketFill: 'rgba(182, 179, 210, 0.16)',
+          pocketFillBlind: 'rgba(182, 179, 210, 0.26)',
+          outer: '#f2eef0',
+          hole: '#a49ca4',
+          dimLine: 'rgba(242, 236, 238, 0.35)',
+          dimText: '#f2eef0',
+        }
+      : {
+          bg: '#f5f2f1',
+          gridMinor: 'rgba(46, 24, 26, 0.045)',
+          gridMajor: 'rgba(46, 24, 26, 0.1)',
+          axis: 'rgba(46, 24, 26, 0.24)',
+          plate: '#ddd5d3',
+          safeFill: 'rgba(90, 44, 46, 0.05)',
+          safeStroke: 'rgba(90, 44, 46, 0.45)',
+          pocketCut: '#f5f2f1',
+          pocketBlind: '#e7e0de',
+          pocketStroke: '#5a2c2e',
+          pocketFill: 'rgba(90, 44, 46, 0.14)',
+          pocketFillBlind: 'rgba(90, 44, 46, 0.24)',
+          outer: '#1d1213',
+          hole: '#665255',
+          dimLine: 'rgba(46, 24, 26, 0.42)',
+          dimText: '#1d1213',
+        };
+
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // Matte carbon-black CAD background
-    ctx.fillStyle = '#09090a';
+    ctx.fillStyle = colors.bg;
     ctx.fillRect(0, 0, size.w, size.h);
 
     const { scale, tx, ty } = view;
 
-    // Adaptive CAD grid (pure neutral white-alpha)
+    // Adaptive CAD grid
     if (showGrid) {
       const targetPx = 48;
       const rawStep = targetPx / scale;
@@ -134,13 +188,13 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
       };
 
       if (minor * scale >= 6) {
-        drawGridLines(minor, 'rgba(255, 255, 255, 0.03)');
+        drawGridLines(minor, colors.gridMinor);
       }
-      drawGridLines(step, 'rgba(255, 255, 255, 0.075)');
+      drawGridLines(step, colors.gridMajor);
 
-      // Quiet neutral origin axes
+      // Origin axes
       ctx.lineWidth = 1;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+      ctx.strokeStyle = colors.axis;
       ctx.beginPath();
       ctx.moveTo(0, ty);
       ctx.lineTo(size.w, ty);
@@ -154,7 +208,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
     ctx.translate(tx, ty);
     ctx.scale(scale, -scale);
 
-    // 1. Solid plate material fill (matte dark graphite)
+    // 1. Solid plate material fill
     ctx.beginPath();
     for (const region of part.regions) {
       traceLoop(ctx, region.outer);
@@ -162,10 +216,10 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
         traceLoop(ctx, h);
       }
     }
-    ctx.fillStyle = '#1b1b1e';
+    ctx.fillStyle = colors.plate;
     ctx.fill('evenodd');
 
-    // 2. Safe Zone overlay (optional, subtle dashed white)
+    // 2. Safe Zone overlay
     if (showSafeZone && result.safeZones.length > 0) {
       ctx.beginPath();
       for (const sz of result.safeZones) {
@@ -174,16 +228,16 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
           traceLoop(ctx, isl);
         }
       }
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+      ctx.fillStyle = colors.safeFill;
       ctx.fill('evenodd');
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.strokeStyle = colors.safeStroke;
       ctx.lineWidth = 1 / scale;
       ctx.setLineDash([5 / scale, 4 / scale]);
       ctx.stroke();
       ctx.setLineDash([]);
     }
 
-    // 3. Pockets fill & stroke (safety orange — the single bright moment)
+    // 3. Pockets (ILC brand color)
     if (result.pockets.length > 0) {
       ctx.beginPath();
       for (const pk of result.pockets) {
@@ -192,22 +246,19 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
           traceLoop(ctx, isl);
         }
       }
-      ctx.fillStyle = params.mode === 'through' ? '#09090a' : '#121214';
+      ctx.fillStyle = params.mode === 'through' ? colors.pocketCut : colors.pocketBlind;
       ctx.fill('evenodd');
 
-      ctx.strokeStyle = '#f97316';
+      ctx.strokeStyle = colors.pocketStroke;
       ctx.lineWidth = 1.4 / scale;
       ctx.stroke();
 
-      ctx.fillStyle =
-        params.mode === 'through'
-          ? 'rgba(249, 115, 22, 0.14)'
-          : 'rgba(249, 115, 22, 0.24)';
+      ctx.fillStyle = params.mode === 'through' ? colors.pocketFill : colors.pocketFillBlind;
       ctx.fill('evenodd');
     }
 
-    // 4. Outer contours (crisp white)
-    ctx.strokeStyle = '#f4f4f5';
+    // 4. Outer contours
+    ctx.strokeStyle = colors.outer;
     ctx.lineWidth = 1.6 / scale;
     ctx.beginPath();
     for (const region of part.regions) {
@@ -215,8 +266,8 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
     }
     ctx.stroke();
 
-    // 5. Original holes (neutral light grey)
-    ctx.strokeStyle = '#a1a1aa';
+    // 5. Original holes
+    ctx.strokeStyle = colors.hole;
     ctx.lineWidth = 1.4 / scale;
     ctx.beginPath();
     for (const region of part.regions) {
@@ -236,13 +287,12 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
       const syTop = ty - maxY * scale;
       const syBot = ty - minY * scale;
 
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.strokeStyle = colors.dimLine;
       ctx.lineWidth = 1;
       ctx.font = '500 11px "IBM Plex Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
-      // Bottom horizontal dimension
       const dy = syBot + 24;
       ctx.beginPath();
       ctx.moveTo(sx1, syBot + 6);
@@ -255,12 +305,11 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
 
       const wLabel = `${width.toFixed(1)} mm`;
       const wm = ctx.measureText(wLabel).width + 10;
-      ctx.fillStyle = '#09090a';
+      ctx.fillStyle = colors.bg;
       ctx.fillRect((sx1 + sx2 - wm) * 0.5, dy - 8, wm, 16);
-      ctx.fillStyle = '#f4f4f5';
+      ctx.fillStyle = colors.dimText;
       ctx.fillText(wLabel, (sx1 + sx2) * 0.5, dy);
 
-      // Right vertical dimension
       const dx = sx2 + 24;
       ctx.beginPath();
       ctx.moveTo(sx2 + 6, syTop);
@@ -276,13 +325,13 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
       ctx.translate(dx, (syTop + syBot) * 0.5);
       ctx.rotate(-Math.PI * 0.5);
       const hm = ctx.measureText(hLabel).width + 10;
-      ctx.fillStyle = '#09090a';
+      ctx.fillStyle = colors.bg;
       ctx.fillRect(-hm * 0.5, -8, hm, 16);
-      ctx.fillStyle = '#f4f4f5';
+      ctx.fillStyle = colors.dimText;
       ctx.fillText(hLabel, 0, 0);
       ctx.restore();
     }
-  }, [part, result, params.mode, view, size, showGrid, showSafeZone, showDims]);
+  }, [part, result, params.mode, view, size, showGrid, showSafeZone, showDims, theme]);
 
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
