@@ -870,13 +870,150 @@ body.resizing-col * {
   display: inline-block;
 }
 .swatch-outer {
-  background: var(--vp-outer);
+  background: var(--text-primary);
 }
 .swatch-hole {
-  background: var(--vp-hole);
+  background: var(--text-muted);
 }
 .swatch-pocket {
-  background: var(--vp-pocket-stroke);
+  background: var(--accent);
+}
+
+/* ── Prominent Edit Scope Panel inside Inspector ── */
+.scope-box {
+  padding: 10px 12px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scope-box.syncing {
+  background: var(--ilc-burgundy);
+  border-bottom-color: var(--accent-border);
+  color: #ffffff;
+}
+
+.scope-box-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.scope-box.syncing .scope-box-label {
+  color: #f9eff0;
+}
+
+.scope-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--bg-input);
+}
+
+.scope-box.syncing .scope-switch {
+  border-color: rgba(255, 255, 255, 0.35);
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.scope-opt {
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.scope-opt:first-child {
+  border-right: 1px solid var(--border);
+}
+
+.scope-opt:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.scope-box.syncing .scope-opt {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.scope-box.syncing .scope-opt:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.scope-opt.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.scope-box.syncing .scope-opt.active {
+  background: #ffffff;
+  color: #4f1419;
+}
+
+.scope-align-btn {
+  height: 26px;
+  width: 100%;
+  border-radius: 3px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.scope-align-btn:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.scope-box.syncing .scope-align-btn {
+  border-color: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.scope-box.syncing .scope-align-btn:hover {
+  background: #ffffff;
+  color: #4f1419;
+}
+
+.tab-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid var(--accent);
+  background: transparent;
+}
+
+.tab-sync-dot.matched {
+  background: var(--accent);
+}
+
+.tab-sync-dot.linked {
+  background: var(--ilc-burgundy-strong);
+  border-color: var(--accent);
+}
+
+.sidebar.sync-active {
+  box-shadow: inset 3px 0 0 var(--ilc-burgundy-strong);
 }
 
 .cursor-readout {

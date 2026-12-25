@@ -164,7 +164,7 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
     const ctx = sceneRef.current;
     if (!ctx) return;
     const isDark = theme === 'dark';
-    ctx.scene.background = new THREE.Color(isDark ? '#0f0c0d' : '#f5f2f1');
+    ctx.scene.background = new THREE.Color(isDark ? '#0b0809' : '#faf8f8');
     ctx.scene.remove(ctx.grid);
     ctx.grid.geometry.dispose();
     const mats = Array.isArray(ctx.grid.material) ? ctx.grid.material : [ctx.grid.material];
@@ -172,8 +172,8 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
     const nextGrid = new THREE.GridHelper(
       500,
       50,
-      isDark ? '#3a2c30' : '#cfc5c3',
-      isDark ? '#1e1719' : '#e5dfde'
+      isDark ? '#423339' : '#cfc3c3',
+      isDark ? '#1d1619' : '#ebe4e4'
     );
     nextGrid.position.y = -0.15;
     ctx.scene.add(nextGrid);

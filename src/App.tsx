@@ -522,6 +522,15 @@ export function App() {
   const activeMaterial =
     MATERIAL_PRESETS.find((m) => m.id === params.materialId) ?? MATERIAL_PRESETS[0];
 
+  // Compare style params between two tabs so users can visually see which tabs share the same look
+  const styleSignature = (p: PocketParams) =>
+    `${p.pattern}|${p.mode}|${p.thickness}|${p.pocketDepth}|${p.wallMargin}|${p.holeMargin}|${p.ribWidth}|${p.cellSize}|${p.filletRadius}|${p.angleDeg}|${p.materialId}`;
+  const activeStyleSig = useMemo(() => styleSignature(params), [params]);
+  const mismatchedCount = useMemo(
+    () => tabs.filter((t) => t.id !== activeTab.id && styleSignature(t.params) !== activeStyleSig).length,
+    [tabs, activeTab.id, activeStyleSig]
+  );
+
   // Update parameter on active tab OR all tabs when syncAll is enabled
   const updateParam = <K extends keyof PocketParams>(
     key: K,
@@ -886,29 +895,42 @@ export function App() {
       {/* Multi-File Document Tab Bar */}
       <div className="tabbar">
         <div className="tabs-scroll" role="tablist" aria-label="Fișiere deschise">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              role="tab"
-              aria-selected={tab.id === activeTab.id}
-              className={`doc-tab ${tab.id === activeTab.id ? 'active' : ''}`}
-              onClick={() => {
-                setActiveTabId(tab.id);
-                setErrorMsg(null);
-              }}
-              title={tab.rawDxf ? tab.rawDxf.name : `Exemplu: ${tab.label}`}
-            >
-              <span className="doc-tab-name">{tab.label}</span>
-              <span
-                className="doc-tab-close"
-                role="button"
-                aria-label={`Închide ${tab.label}`}
-                onClick={(e) => handleCloseTab(tab.id, e)}
+          {tabs.map((tab) => {
+            const matched = styleSignature(tab.params) === activeStyleSig;
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                aria-selected={tab.id === activeTab.id}
+                className={`doc-tab ${tab.id === activeTab.id ? 'active' : ''}`}
+                onClick={() => {
+                  setActiveTabId(tab.id);
+                  setErrorMsg(null);
+                }}
+                title={
+                  tab.rawDxf
+                    ? `${tab.rawDxf.name} · ${matched ? 'Aceleași setări' : 'Setări diferite'}`
+                    : `Exemplu: ${tab.label} · ${matched ? 'Aceleași setări' : 'Setări diferite'}`
+                }
               >
-                ×
-              </span>
-            </button>
-          ))}
+                {tabs.length > 1 && (
+                  <span
+                    className={`tab-sync-dot ${syncAll ? 'linked' : matched ? 'matched' : ''}`}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="doc-tab-name">{tab.label}</span>
+                <span
+                  className="doc-tab-close"
+                  role="button"
+                  aria-label={`Închide ${tab.label}`}
+                  onClick={(e) => handleCloseTab(tab.id, e)}
+                >
+                  ×
+                </span>
+              </button>
+            );
+          })}
 
           <div className="tab-add-wrap">
             <button
@@ -995,14 +1017,12 @@ export function App() {
       {/* Main Content */}
       <div className="workspace">
         {/* Left Parameter Inspector */}
-        <aside className="sidebar" style={{ width: `${sidebarWidth}px` }}>
+        <aside
+          className={`sidebar ${syncAll && tabs.length > 1 ? 'sync-active' : ''}`}
+          style={{ width: `${sidebarWidth}px` }}
+        >
           <div className="inspector-titlebar">
-            <span>
-              Parametri
-              <span className="scope-pill">
-                {syncAll && tabs.length > 1 ? `Toate (${tabs.length})` : activeTab.label}
-              </span>
-            </span>
+            <span>Parametri</span>
             <button
               className="reset-link"
               onClick={handleResetParams}
@@ -1016,6 +1036,49 @@ export function App() {
               <span>Reset</span>
             </button>
           </div>
+
+          {tabs.length > 1 && (
+            <div className={`scope-box ${syncAll ? 'syncing' : ''}`}>
+              <div className="scope-box-label">
+                <span>
+                  {syncAll
+                    ? `Editezi toate (${tabs.length}) simultan`
+                    : `Editezi doar: ${activeTab.label}`}
+                </span>
+              </div>
+              <div className="scope-switch" role="group" aria-label="Aplică setările pe">
+                <button
+                  className={`scope-opt ${!syncAll ? 'active' : ''}`}
+                  onClick={() => setSyncAll(false)}
+                  title="Modificările se aplică doar piesei active"
+                >
+                  <Unlink2 size={12} strokeWidth={1.8} />
+                  <span>Doar activ</span>
+                </button>
+                <button
+                  className={`scope-opt ${syncAll ? 'active' : ''}`}
+                  onClick={() => setSyncAll(true)}
+                  title="Orice slider modificat actualizează toate tab-urile simultan"
+                >
+                  <Link2 size={12} strokeWidth={1.8} />
+                  <span>Toate ({tabs.length})</span>
+                </button>
+              </div>
+              {mismatchedCount > 0 && (
+                <button
+                  className="scope-align-btn"
+                  onClick={handleApplyParamsToAll}
+                  title="Copiază exact setările curente pe toate celelalte tab-uri pentru un aspect unitar (Ctrl+Z anulează)"
+                >
+                  <CopyCheck size={12} strokeWidth={1.8} />
+                  <span>
+                    Aliniază toate ({mismatchedCount}{' '}
+                    {mismatchedCount === 1 ? 'diferită' : 'diferite'})
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="section">
             <div className="section-header">

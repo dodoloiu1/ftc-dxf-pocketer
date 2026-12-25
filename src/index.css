@@ -4,64 +4,51 @@
 [data-theme='dark'] {
   color-scheme: dark;
 
-  --bg-canvas: #0f0c0d;
-  --bg-topbar: #141011;
-  --bg-tabbar: #110d0e;
-  --bg-panel: #151112;
-  --bg-header: #1a1516;
-  --bg-surface: #1e181a;
-  --bg-raised: #271f22;
-  --bg-input: #0c090a;
-  --bg-hover: #1d1719;
-  --bg-active-row: #251d20;
+  --bg-canvas: #0b0809;
+  --bg-topbar: #120e0f;
+  --bg-tabbar: #0f0b0c;
+  --bg-panel: #130f10;
+  --bg-header: #1a1416;
+  --bg-surface: #1e1719;
+  --bg-raised: #292023;
+  --bg-input: #090708;
+  --bg-hover: #21191c;
+  --bg-active-row: #281f23;
 
-  --border: rgba(242, 236, 238, 0.09);
-  --border-strong: rgba(242, 236, 238, 0.16);
-  --border-hover: rgba(242, 236, 238, 0.28);
+  --border: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --border-hover: rgba(255, 255, 255, 0.34);
 
-  --text-primary: #f2eef0;
-  --text-secondary: #b4acb1;
-  --text-muted: #847b80;
+  --text-primary: #faf8fa;
+  --text-secondary: #cbc2c7;
+  --text-muted: #93888e;
 
-  /* ILC Robotix brand accents */
-  --ilc-burgundy: #5a2c2e;
-  --ilc-burgundy-strong: #73383b;
-  --accent: #b6b3d2; /* logo foreground — crisp high contrast on dark */
-  --accent-hover: #cbc9e3;
-  --accent-ink: #171012;
-  --accent-border: rgba(182, 179, 210, 0.55);
-  --accent-soft: rgba(182, 179, 210, 0.14);
-  --btn-primary-bg: #b6b3d2;
-  --btn-primary-border: #9f9bc2;
-  --btn-primary-ink: #161012;
-  --chip-active-bg: #2a1d20;
+  /* High-contrast ILC Robotix brand accents on dark */
+  --ilc-burgundy: #8e333a;
+  --ilc-burgundy-strong: #a83c44;
+  --accent: #c9c6ff; /* luminous periwinkle (~12.8:1 contrast on #130f10) */
+  --accent-hover: #deddff;
+  --accent-ink: #0f0c14;
+  --accent-border: #b3aef5;
+  --accent-soft: rgba(201, 198, 255, 0.18);
+  --btn-primary-bg: #c9c6ff;
+  --btn-primary-border: #b3aef5;
+  --btn-primary-ink: #0f0c14;
+  --chip-active-bg: #262238;
 
-  --thumb-bg: #f2eef0;
-  --thumb-border: #120e0f;
-  --track-empty: rgba(242, 236, 238, 0.15);
-
-  /* Viewport canvas colors */
-  --vp-bg: #0f0c0d;
-  --vp-grid-minor: rgba(242, 236, 238, 0.03);
-  --vp-grid-major: rgba(242, 236, 238, 0.08);
-  --vp-axis: rgba(242, 236, 238, 0.2);
-  --vp-plate: #1e181a;
-  --vp-outer: #f2eef0;
-  --vp-hole: #a49ca4;
-  --vp-pocket-stroke: #b6b3d2;
-  --vp-pocket-fill: rgba(182, 179, 210, 0.16);
-  --vp-pocket-fill-blind: rgba(182, 179, 210, 0.28);
-  --vp-dim-line: rgba(242, 236, 238, 0.35);
+  --thumb-bg: #ffffff;
+  --thumb-border: #0b0809;
+  --track-empty: rgba(255, 255, 255, 0.2);
 
   /* Red alert system (always red in both themes) */
-  --alert-bg: #1d0c0d;
-  --alert-head: #7f1d1d;
-  --alert-head-border: #991b1b;
-  --alert-border: #dc2626;
+  --alert-bg: #1f0a0b;
+  --alert-head: #991b1b;
+  --alert-head-border: #b91c1c;
+  --alert-border: #ef4444;
   --alert-text: #fecaca;
-  --alert-title: #fef2f2;
-  --alert-btn-bg: #7f1d1d;
-  --alert-btn-hover: #991b1b;
+  --alert-title: #ffffff;
+  --alert-btn-bg: #991b1b;
+  --alert-btn-hover: #b91c1c;
   --alert-btn-open: #dc2626;
 
   --font-sans: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
@@ -72,54 +59,41 @@
 [data-theme='light'] {
   color-scheme: light;
 
-  --bg-canvas: #f2eeed;
+  --bg-canvas: #f7f5f5;
   --bg-topbar: #ffffff;
-  --bg-tabbar: #ebe5e4;
-  --bg-panel: #f9f7f6;
-  --bg-header: #f0eceb;
+  --bg-tabbar: #ede8e8;
+  --bg-panel: #fbfafa;
+  --bg-header: #f1eded;
   --bg-surface: #ffffff;
-  --bg-raised: #e8e1df;
+  --bg-raised: #e6dfde;
   --bg-input: #ffffff;
-  --bg-hover: #ede7e5;
-  --bg-active-row: #e6ddda;
+  --bg-hover: #ede7e6;
+  --bg-active-row: #e8dede;
 
-  --border: rgba(46, 24, 26, 0.12);
-  --border-strong: rgba(46, 24, 26, 0.2);
-  --border-hover: rgba(46, 24, 26, 0.34);
+  --border: rgba(46, 20, 22, 0.15);
+  --border-strong: rgba(46, 20, 22, 0.26);
+  --border-hover: rgba(46, 20, 22, 0.42);
 
-  --text-primary: #1d1213;
-  --text-secondary: #534042;
-  --text-muted: #766265;
+  --text-primary: #140b0c;
+  --text-secondary: #4a3336;
+  --text-muted: #6e5558;
 
-  /* ILC Robotix brand accents on light drafting paper */
-  --ilc-burgundy: #5a2c2e;
-  --ilc-burgundy-strong: #472123;
-  --accent: #5a2c2e; /* logo background — crisp >9:1 contrast on light */
-  --accent-hover: #472123;
-  --accent-ink: #f7f3f2;
-  --accent-border: rgba(90, 44, 46, 0.55);
-  --accent-soft: rgba(90, 44, 46, 0.1);
-  --btn-primary-bg: #5a2c2e;
-  --btn-primary-border: #472123;
-  --btn-primary-ink: #f7f3f2;
-  --chip-active-bg: #eae1df;
+  /* High-contrast ILC Robotix burgundy on light (~11.4:1 contrast on #ffffff) */
+  --ilc-burgundy: #6e1c23;
+  --ilc-burgundy-strong: #55141a;
+  --accent: #6e1c23;
+  --accent-hover: #55141a;
+  --accent-ink: #ffffff;
+  --accent-border: #6e1c23;
+  --accent-soft: rgba(110, 28, 35, 0.12);
+  --btn-primary-bg: #6e1c23;
+  --btn-primary-border: #55141a;
+  --btn-primary-ink: #ffffff;
+  --chip-active-bg: #f1dfe1;
 
-  --thumb-bg: #1d1213;
+  --thumb-bg: #140b0c;
   --thumb-border: #ffffff;
-  --track-empty: rgba(46, 24, 26, 0.16);
-
-  /* Viewport canvas colors */
-  --vp-bg: #f5f2f1;
-  --vp-grid-minor: rgba(46, 24, 26, 0.045);
-  --vp-grid-major: rgba(46, 24, 26, 0.1);
-  --vp-axis: rgba(46, 24, 26, 0.24);
-  --vp-plate: #ded7d5;
-  --vp-outer: #1d1213;
-  --vp-hole: #685557;
-  --vp-pocket-stroke: #5a2c2e;
-  --vp-pocket-fill: rgba(90, 44, 46, 0.14);
-  --vp-pocket-fill-blind: rgba(90, 44, 46, 0.26);
-  --vp-dim-line: rgba(46, 24, 26, 0.42);
+  --track-empty: rgba(46, 20, 22, 0.22);
 
   /* Red alert system */
   --alert-bg: #fef2f2;
@@ -127,7 +101,7 @@
   --alert-head-border: #7f1d1d;
   --alert-border: #dc2626;
   --alert-text: #7f1d1d;
-  --alert-title: #fef2f2;
+  --alert-title: #ffffff;
   --alert-btn-bg: #991b1b;
   --alert-btn-hover: #b91c1c;
   --alert-btn-open: #dc2626;
