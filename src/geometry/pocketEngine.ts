@@ -219,26 +219,38 @@ function generateAdaptiveTrussCells(
     // 1. Small hole centers first (highest structural priority — ribs meet at bolts!)
     const largeHoles: Loop[] = [];
     const largeHoleKeepouts: Loop[] = [];
+    const largeHoleAnchorRings: Loop[] = [];
     for (const h of region.holes) {
       const hArea = absArea(h);
       const rEq = Math.sqrt(hArea / Math.PI);
       if (rEq >= cell * 0.36) {
         largeHoles.push(h);
+        const hCCW = toCPath(ensureCCW(h));
         const exp =
           holeMargin > 0.1
-            ? offsetPaths([toCPath(ensureCCW(h))], holeMargin, ClipperLib.JoinType.jtRound)
-            : [toCPath(ensureCCW(h))];
+            ? offsetPaths([hCCW], holeMargin, ClipperLib.JoinType.jtRound)
+            : [hCCW];
         for (const ep of exp) {
           largeHoleKeepouts.push(ensureCCW(fromCPath(ep)));
+        }
+        // Pull truss anchor nodes slightly inside the hole collar so radial ribs
+        // terminate cleanly inside the curved ring without chord-vs-arc slivers.
+        const anchorOffset = Math.max(0.1, holeMargin - halfRib * 1.15);
+        const anchorPaths =
+          anchorOffset > 0.1
+            ? offsetPaths([hCCW], anchorOffset, ClipperLib.JoinType.jtRound)
+            : [hCCW];
+        for (const ap of anchorPaths) {
+          largeHoleAnchorRings.push(ensureCCW(fromCPath(ap)));
         }
       } else {
         addIfSpaced(loopCentroid(h), (cell * 0.25) ** 2);
       }
     }
 
-    // 2. Ring of anchor nodes around large cutouts (creates radial truss around big bores)
-    for (const keep of largeHoleKeepouts) {
-      const ring = resampleLoopByArcLength(keep, cell * 0.92);
+    // 2. Ring of anchor nodes inside large cutout collars (seamless radial spokes, zero chord slivers)
+    for (const ringLoop of largeHoleAnchorRings) {
+      const ring = resampleLoopByArcLength(ringLoop, cell * 0.92);
       for (const p of ring) {
         addIfSpaced(p, (cell * 0.35) ** 2);
       }
@@ -427,7 +439,11 @@ function generatePatternCells(
   return out;
 }
 
-/** Round internal corners of pocket ExPolygons using morphological open (inset + outset) */
+/**
+ * Round internal corners of pocket ExPolygons using morphological open (inset + outset).
+ * Any razor-thin sliver narrower than 2 * radiusMm collapses during inset and is
+ * intentionally DROPPED rather than left un-filleted (a CNC bit cannot cut it cleanly).
+ */
 function applyCornerFilletEx(
   exPolys: ClipperLib.ExPolygons,
   radiusMm: number
@@ -441,14 +457,11 @@ function applyCornerFilletEx(
     const groupPaths: CPaths = [ex.outer, ...ex.holes];
     const inset = offsetPaths(groupPaths, -radiusMm, ClipperLib.JoinType.jtRound);
     if (inset.length === 0) {
-      // Pocket is narrower than 2*filletRadius — keep original without erasing it
-      out.push(...groupPaths);
+      // Un-machinable sliver narrower than 2*filletRadius — drop it cleanly!
       continue;
     }
     const outset = offsetPaths(inset, radiusMm, ClipperLib.JoinType.jtRound);
-    if (outset.length === 0) {
-      out.push(...groupPaths);
-    } else {
+    if (outset.length > 0) {
       out.push(...outset);
     }
   }
@@ -611,6 +624,9 @@ export function computePockets(
   const acceptedPocketPaths: CPaths = [];
   let droppedSlivers = 0;
 
+  // Drop slender needle slivers whose hydraulic width (2*area/perim) is too narrow for clean CNC milling
+  const minHydraulicWidth = Math.max(0.8, filletR * 0.85);
+
   for (const ex of filletedEx) {
     const area = exPolygonAreaMm2(ex);
     if (area < minArea) {
@@ -619,6 +635,11 @@ export function computePockets(
     }
     const outer = cleanLoop(ex.outer, true);
     if (!outer) continue;
+    const perim = loopPerimeter(outer);
+    if (perim > 1 && (2 * area) / perim < minHydraulicWidth) {
+      droppedSlivers++;
+      continue;
+    }
     const islands = ex.holes
       .map((h) => cleanLoop(h, false))
       .filter((l): l is Loop => l !== null && absArea(l) > 0.5);
