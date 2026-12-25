@@ -9,7 +9,8 @@ import {
   type PocketResult,
   type Pt,
 } from '../types';
-import { absArea, ensureCCW, ensureCW } from './math';
+import { delaunayTriangulate } from './delaunay';
+import { absArea, computeBBox, ensureCCW, ensureCW, pointInPolygon } from './math';
 
 const SCALE = 1000; // 1 micron precision
 const ARC_TOLERANCE = 0.08 * SCALE; // smooth CNC fillet arcs
@@ -93,6 +94,204 @@ function rotatePt(p: Pt, cx: number, cy: number, cosA: number, sinA: number): Pt
     x: cx + dx * cosA - dy * sinA,
     y: cy + dx * sinA + dy * cosA,
   };
+}
+
+/**
+ * Subdivide a closed loop so consecutive points are roughly `maxSeg` mm apart.
+ */
+function sampleLoopEvenly(loop: Loop, maxSeg: number): Pt[] {
+  const pts: Pt[] = [];
+  const n = loop.length;
+  for (let i = 0; i < n; i++) {
+    const a = loop[i];
+    const b = loop[(i + 1) % n];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    const steps = Math.max(1, Math.round(len / maxSeg));
+    for (let s = 0; s < steps; s++) {
+      const t = s / steps;
+      pts.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    }
+  }
+  return pts;
+}
+
+function loopCentroid(loop: Loop): Pt {
+  let sx = 0;
+  let sy = 0;
+  for (const p of loop) {
+    sx += p.x;
+    sy += p.y;
+  }
+  const n = Math.max(1, loop.length);
+  return { x: sx / n, y: sy / n };
+}
+
+function resampleLoopByArcLength(loop: Loop, spacing: number): Pt[] {
+  const n = loop.length;
+  if (n < 3) return [];
+  let perim = 0;
+  for (let i = 0; i < n; i++) {
+    const a = loop[i];
+    const b = loop[(i + 1) % n];
+    perim += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  const count = Math.max(6, Math.round(perim / spacing));
+  const step = perim / count;
+  const out: Pt[] = [];
+  let target = 0;
+  let acc = 0;
+  for (let i = 0; i < n && out.length < count; i++) {
+    const a = loop[i];
+    const b = loop[(i + 1) % n];
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+    while (target <= acc + segLen && out.length < count) {
+      const t = segLen > 1e-6 ? (target - acc) / segLen : 0;
+      out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+      target += step;
+    }
+    acc += segLen;
+  }
+  return out;
+}
+
+/**
+ * Generates adaptive Delaunay truss pockets inspired by Onshape Lighten:
+ * - Outer contour corners & evenly sampled edges act as truss nodes
+ * - Small mounting/bolt holes anchor rib intersections at their centers
+ * - Large cutouts place a ring of radial truss nodes around their margin
+ * - Staggered interior seed points fill open bays with balanced triangles
+ * - Each triangle is inset by ribWidth / 2 to produce uniform structural ribs
+ */
+function generateAdaptiveTrussCells(
+  part: ParsedPart,
+  params: PocketParams
+): CPaths {
+  const cell = Math.max(12, params.cellSize);
+  const rib = Math.max(1.0, params.ribWidth);
+  const holeMargin = Math.max(0, params.holeMargin);
+  const halfRib = rib * 0.5;
+  const minDist = cell * 0.44;
+  const minDist2 = minDist * minDist;
+
+  const ang = (params.angleDeg * Math.PI) / 180;
+  const cosA = Math.cos(ang);
+  const sinA = Math.sin(ang);
+  const partCx = (part.bbox.minX + part.bbox.maxX) * 0.5;
+  const partCy = (part.bbox.minY + part.bbox.maxY) * 0.5;
+
+  const out: CPaths = [];
+
+  for (const region of part.regions) {
+    const seeds: Pt[] = [];
+    const addIfSpaced = (p: Pt, d2Limit = minDist2) => {
+      for (const s of seeds) {
+        const dx = p.x - s.x;
+        const dy = p.y - s.y;
+        if (dx * dx + dy * dy < d2Limit) return false;
+      }
+      seeds.push(p);
+      return true;
+    };
+
+    // 1. Small hole centers first (highest structural priority — ribs meet at bolts!)
+    const largeHoles: Loop[] = [];
+    const largeHoleKeepouts: Loop[] = [];
+    for (const h of region.holes) {
+      const hArea = absArea(h);
+      const rEq = Math.sqrt(hArea / Math.PI);
+      if (rEq >= cell * 0.36) {
+        largeHoles.push(h);
+        const exp =
+          holeMargin > 0.1
+            ? offsetPaths([toCPath(ensureCCW(h))], holeMargin, ClipperLib.JoinType.jtRound)
+            : [toCPath(ensureCCW(h))];
+        for (const ep of exp) {
+          largeHoleKeepouts.push(ensureCCW(fromCPath(ep)));
+        }
+      } else {
+        addIfSpaced(loopCentroid(h), (cell * 0.25) ** 2);
+      }
+    }
+
+    // 2. Ring of anchor nodes around large cutouts (creates radial truss around big bores)
+    for (const keep of largeHoleKeepouts) {
+      const ring = resampleLoopByArcLength(keep, cell * 0.92);
+      for (const p of ring) {
+        addIfSpaced(p, (cell * 0.35) ** 2);
+      }
+    }
+
+    // 3. Outer contour vertices (preserve sharp corners) + subdivided edge nodes
+    const outerLoop = ensureCCW(region.outer);
+    const outerBB = computeBBox([outerLoop]);
+    // Keep actual corners first
+    for (const p of outerLoop) {
+      addIfSpaced(p, (cell * 0.28) ** 2);
+    }
+    const edgeSamples = sampleLoopEvenly(outerLoop, cell * 0.95);
+    for (const p of edgeSamples) {
+      addIfSpaced(p, (cell * 0.35) ** 2);
+    }
+
+    // 4. Interior staggered triangular lattice nodes inside open bays
+    const diag = Math.hypot(outerBB.width, outerBB.height);
+    const half = diag * 0.6;
+    const hStep = (cell * Math.sqrt(3)) / 2;
+    const cols = Math.ceil(half / cell) + 2;
+    const rows = Math.ceil(half / hStep) + 2;
+
+    for (let r = -rows; r <= rows; r++) {
+      const y = partCy + r * hStep + params.offsetY;
+      const xShift = r % 2 === 0 ? 0 : cell * 0.5;
+      for (let c = -cols; c <= cols; c++) {
+        const x = partCx + c * cell + xShift + params.offsetX;
+        const p = rotatePt({ x, y }, partCx, partCy, cosA, sinA);
+        if (!pointInPolygon(p, outerLoop)) continue;
+        // Skip interior points inside large hole keepouts
+        let insideLarge = false;
+        for (const lh of largeHoleKeepouts) {
+          if (pointInPolygon(p, lh)) {
+            insideLarge = true;
+            break;
+          }
+        }
+        if (insideLarge) continue;
+        addIfSpaced(p, minDist2);
+      }
+    }
+
+    if (seeds.length < 3) continue;
+
+    // 5. Delaunay triangulation
+    const tris = delaunayTriangulate(seeds);
+
+    for (const t of tris) {
+      const p1 = seeds[t.a];
+      const p2 = seeds[t.b];
+      const p3 = seeds[t.c];
+      const cent = { x: (p1.x + p2.x + p3.x) / 3, y: (p1.y + p2.y + p3.y) / 3 };
+      if (!pointInPolygon(cent, outerLoop)) continue;
+
+      let insideHole = false;
+      for (const lh of largeHoles) {
+        if (pointInPolygon(cent, lh)) {
+          insideHole = true;
+          break;
+        }
+      }
+      if (insideHole) continue;
+
+      const cp = toCPath(ensureCCW([p1, p2, p3]));
+      const shrunk = offsetPaths([cp], -halfRib, ClipperLib.JoinType.jtMiter);
+      for (const sp of shrunk) {
+        if (ClipperLib.Clipper.Area(sp) / (SCALE * SCALE) > 2.0) {
+          out.push(sp);
+        }
+      }
+    }
+  }
+
+  return out;
 }
 
 /** Generate pocket cell polygons covering the part bounding box */
@@ -325,6 +524,13 @@ export function computePockets(part: ParsedPart, params: PocketParams): PocketRe
   let rawPocketEx: ClipperLib.ExPolygons = [];
   if (params.pattern === 'offset') {
     rawPocketEx = safeEx;
+  } else if (params.pattern === 'truss') {
+    const trussCells = generateAdaptiveTrussCells(part, params);
+    rawPocketEx = booleanExPolygons(
+      allSafePaths,
+      trussCells,
+      ClipperLib.ClipType.ctIntersection
+    );
   } else {
     const cx = (part.bbox.minX + part.bbox.maxX) * 0.5;
     const cy = (part.bbox.minY + part.bbox.maxY) * 0.5;

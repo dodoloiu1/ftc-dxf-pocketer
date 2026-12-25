@@ -253,6 +253,10 @@
   border-color: var(--border-strong);
 }
 
+.pattern-btn-wide {
+  grid-column: 1 / -1;
+}
+
 .pattern-btn.active {
   border-color: var(--accent);
   background: var(--accent-soft);

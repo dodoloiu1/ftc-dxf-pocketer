@@ -129,7 +129,54 @@ function buildIntakeArm(): ParsedPart {
   return makePart('FTC_Intake_Arm', [{ outer, holes }]);
 }
 
+/** FTC Top Chassis Plate with large center turret bore & bolt pattern (268 x 323 mm) */
+function buildTopChassisPlate(): ParsedPart {
+  // T-shaped top deck plate
+  const outer = ensureCCW([
+    { x: 0, y: 0 },
+    { x: 268, y: 0 },
+    { x: 268, y: 286 },
+    { x: 180, y: 286 },
+    { x: 180, y: 323 },
+    { x: 88, y: 323 },
+    { x: 88, y: 286 },
+    { x: 0, y: 286 },
+  ]);
+
+  const holes: Loop[] = [
+    // Large central turret / intake bore (90 mm diameter)
+    ensureCW(circleLoop(134, 143, 45, 56)),
+  ];
+
+  // 4x corner mount bolts around central bore (67 mm offset)
+  for (const dx of [-67, 67]) {
+    for (const dy of [-67, 67]) {
+      holes.push(ensureCW(circleLoop(134 + dx, 143 + dy, 2.55, 24)));
+    }
+  }
+  // Left & right chassis side rail holes (pairs at bottom and top)
+  for (const x of [12, 256]) {
+    for (const y of [5.5, 37.5, 248.5, 280.5]) {
+      holes.push(ensureCW(circleLoop(x, y, 2.1, 20)));
+    }
+  }
+  // Top deck tab holes
+  for (const x of [118, 134, 150]) {
+    holes.push(ensureCW(circleLoop(x, 295.4, 2.1, 20)));
+  }
+  holes.push(ensureCW(circleLoop(94, 316, 2.1, 20)));
+  holes.push(ensureCW(circleLoop(174, 316, 2.1, 20)));
+
+  return makePart('FTC_Top_Plate', [{ outer, holes }]);
+}
+
 export const SAMPLE_PARTS: SampleDef[] = [
+  {
+    id: 'topplate',
+    label: 'Placă Top Șasiu',
+    subtitle: '268 × 323 mm · gaură Ø90 + M4',
+    build: buildTopChassisPlate,
+  },
   {
     id: 'elevator',
     label: 'Placă Elevator',

@@ -28,7 +28,7 @@ export interface ParsedPart {
   entityCount: number;
 }
 
-export type PatternType = 'isogrid' | 'hex' | 'rect' | 'offset';
+export type PatternType = 'truss' | 'isogrid' | 'hex' | 'rect' | 'offset';
 export type PocketMode = 'through' | 'blind';
 export type UnitOverride = 'auto' | 'mm' | 'in';
 
@@ -111,19 +111,19 @@ export interface PocketParams {
 }
 
 export const DEFAULT_PARAMS: PocketParams = {
-  pattern: 'isogrid',
+  pattern: 'truss',
   mode: 'through',
   thickness: 3.175, // 1/8" FTC standard aluminum
   pocketDepth: 2.0,
-  wallMargin: 5.0,
-  holeMargin: 4.0,
-  ribWidth: 4.0,
-  cellSize: 28.0,
-  filletRadius: 2.0,
+  wallMargin: 6.0,
+  holeMargin: 5.5,
+  ribWidth: 6.0,
+  cellSize: 40.0,
+  filletRadius: 3.5,
   angleDeg: 0,
   offsetX: 0,
   offsetY: 0,
-  minPocketArea: 18,
+  minPocketArea: 35,
   unitOverride: 'auto',
   materialId: 'alu6061',
 };

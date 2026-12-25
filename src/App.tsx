@@ -31,7 +31,8 @@ import './App.css';
 type ViewMode = '2d' | '3d' | 'split';
 
 const PATTERNS: Array<{ id: PatternType; label: string; desc: string }> = [
-  { id: 'isogrid', label: 'Isogrid', desc: 'Triunghiuri FTC' },
+  { id: 'truss', label: 'Adaptive Truss', desc: 'Stil Lighten / FTC' },
+  { id: 'isogrid', label: 'Isogrid', desc: 'Triunghiuri uniforme' },
   { id: 'hex', label: 'Hex Grid', desc: 'Fagure rigid' },
   { id: 'rect', label: 'Rect Grid', desc: 'Grilă CNC' },
   { id: 'offset', label: 'Full Pocket', desc: 'Un singur contur' },
@@ -47,6 +48,7 @@ const THICKNESS_PRESETS = [
 interface ParamSliderProps {
   label: string;
   value: number;
+  defaultValue: number;
   min: number;
   max: number;
   step: number;
@@ -57,6 +59,7 @@ interface ParamSliderProps {
 const ParamSlider: React.FC<ParamSliderProps> = ({
   label,
   value,
+  defaultValue,
   min,
   max,
   step,
@@ -65,7 +68,14 @@ const ParamSlider: React.FC<ParamSliderProps> = ({
 }) => (
   <div className="param-row">
     <div className="param-head">
-      <span className="param-label">{label}</span>
+      <span
+        className="param-label"
+        onDoubleClick={() => onChange(defaultValue)}
+        title={`Dublu-click pentru reset (${defaultValue} ${unit})`}
+        style={{ cursor: 'pointer' }}
+      >
+        {label}
+      </span>
       <span className="param-input-wrap">
         <input
           className="param-num"
@@ -88,13 +98,15 @@ const ParamSlider: React.FC<ParamSliderProps> = ({
       step={step}
       value={Math.max(min, Math.min(max, value))}
       onChange={(e) => onChange(parseFloat(e.target.value))}
+      onDoubleClick={() => onChange(defaultValue)}
+      title={`Dublu-click pentru reset la ${defaultValue} ${unit}`}
     />
   </div>
 );
 
 export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [sampleId, setSampleId] = useState<string>('elevator');
+  const [sampleId, setSampleId] = useState<string>('topplate');
   const [rawDxf, setRawDxf] = useState<{ text: string; name: string } | null>(null);
   const [customPart, setCustomPart] = useState<ParsedPart | null>(null);
   const [params, setParams] = useState<PocketParams>(DEFAULT_PARAMS);
@@ -312,7 +324,7 @@ export function App() {
               {PATTERNS.map((pt) => (
                 <button
                   key={pt.id}
-                  className={`pattern-btn ${params.pattern === pt.id ? 'active' : ''}`}
+                  className={`pattern-btn ${pt.id === 'truss' ? 'pattern-btn-wide' : ''} ${params.pattern === pt.id ? 'active' : ''}`}
                   onClick={() => updateParam('pattern', pt.id)}
                 >
                   <span className="pattern-name">{pt.label}</span>
@@ -345,6 +357,7 @@ export function App() {
             <ParamSlider
               label="Grosime placă (STL)"
               value={params.thickness}
+              defaultValue={DEFAULT_PARAMS.thickness}
               min={1}
               max={15}
               step={0.125}
@@ -366,6 +379,7 @@ export function App() {
               <ParamSlider
                 label="Adâncime pocket"
                 value={params.pocketDepth}
+                defaultValue={DEFAULT_PARAMS.pocketDepth}
                 min={0.2}
                 max={Math.max(0.5, params.thickness - 0.2)}
                 step={0.1}
@@ -376,6 +390,7 @@ export function App() {
             <ParamSlider
               label="Margine perete"
               value={params.wallMargin}
+              defaultValue={DEFAULT_PARAMS.wallMargin}
               min={1}
               max={20}
               step={0.5}
@@ -385,6 +400,7 @@ export function App() {
             <ParamSlider
               label="Margine găuri"
               value={params.holeMargin}
+              defaultValue={DEFAULT_PARAMS.holeMargin}
               min={0.5}
               max={18}
               step={0.5}
@@ -396,6 +412,7 @@ export function App() {
                 <ParamSlider
                   label="Lățime nervură (rib)"
                   value={params.ribWidth}
+                  defaultValue={DEFAULT_PARAMS.ribWidth}
                   min={1.5}
                   max={14}
                   step={0.25}
@@ -404,8 +421,9 @@ export function App() {
                 <ParamSlider
                   label="Dimensiune celulă"
                   value={params.cellSize}
-                  min={10}
-                  max={80}
+                  defaultValue={DEFAULT_PARAMS.cellSize}
+                  min={12}
+                  max={90}
                   step={1}
                   onChange={(v) => updateParam('cellSize', Math.max(6, v))}
                 />
@@ -415,6 +433,7 @@ export function App() {
             <ParamSlider
               label="Fillet colțuri (CNC)"
               value={params.filletRadius}
+              defaultValue={DEFAULT_PARAMS.filletRadius}
               min={0}
               max={8}
               step={0.25}
@@ -438,6 +457,7 @@ export function App() {
                     <ParamSlider
                       label="Unghi grilă"
                       value={params.angleDeg}
+                      defaultValue={DEFAULT_PARAMS.angleDeg}
                       min={-90}
                       max={90}
                       step={1}
@@ -484,9 +504,10 @@ export function App() {
                 <ParamSlider
                   label="Arie minimă pocket"
                   value={params.minPocketArea}
+                  defaultValue={DEFAULT_PARAMS.minPocketArea}
                   min={0}
-                  max={150}
-                  step={2}
+                  max={250}
+                  step={5}
                   unit="mm²"
                   onChange={(v) => updateParam('minPocketArea', Math.max(0, v))}
                 />
