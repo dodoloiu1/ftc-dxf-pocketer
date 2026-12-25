@@ -552,17 +552,48 @@ input[type='range'].param-slider::-moz-range-thumb {
   position: relative;
 }
 
+/* ── Desktop Splitters (sidebar ↔ viewports, 2D ↔ 3D) ── */
+.splitter {
+  width: 5px;
+  flex-shrink: 0;
+  position: relative;
+  cursor: col-resize;
+  background: transparent;
+  margin: 0 -2px;
+  z-index: 12;
+}
+
+.splitter::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.1);
+  transition: background-color 120ms var(--ease), width 120ms var(--ease), left 120ms var(--ease);
+}
+
+.splitter:hover::before,
+.splitter.dragging::before {
+  left: 1px;
+  width: 3px;
+  background: var(--accent);
+}
+
+body.resizing-col,
+body.resizing-col * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
 .viewport-pane {
   flex: 1;
-  min-width: 0;
+  min-width: 160px;
   min-height: 0;
   position: relative;
   display: flex;
   flex-direction: column;
-}
-
-.viewport-pane + .viewport-pane {
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .viewport-inner {
@@ -887,10 +918,13 @@ input[type='range'].param-slider::-moz-range-thumb {
     flex-direction: column;
   }
   .sidebar {
-    width: 100%;
+    width: 100% !important;
     height: 44%;
     border-right: none;
     border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  .splitter {
+    display: none;
   }
   .topbar {
     gap: 6px;

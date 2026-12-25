@@ -46,23 +46,39 @@ interface Snapshot {
 interface PersistedState extends Snapshot {
   viewMode: ViewMode;
   showAdvanced: boolean;
+  sidebarWidth: number;
+  splitRatio: number; // 0.2 .. 0.8 (fraction given to 2D pane in Split mode)
 }
 
 const STORAGE_KEY = 'ftc-pocketer-state-v1';
 const MAX_HISTORY = 60;
 const COALESCE_MS = 450;
+const DEFAULT_SIDEBAR_WIDTH = 272;
+const DEFAULT_SPLIT_RATIO = 0.5;
+const MIN_SIDEBAR_WIDTH = 210;
+const MAX_SIDEBAR_WIDTH = 520;
+const MIN_SPLIT_RATIO = 0.2;
+const MAX_SPLIT_RATIO = 0.8;
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
 
 function loadPersistedState(): {
   snapshot: Snapshot;
   customPart: ParsedPart | null;
   viewMode: ViewMode;
   showAdvanced: boolean;
+  sidebarWidth: number;
+  splitRatio: number;
 } {
   const fallback = {
     snapshot: { params: DEFAULT_PARAMS, sampleId: 'topplate', rawDxf: null },
     customPart: null,
     viewMode: 'split' as ViewMode,
     showAdvanced: false,
+    sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+    splitRatio: DEFAULT_SPLIT_RATIO,
   };
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -76,6 +92,14 @@ function loadPersistedState(): {
       data.viewMode === '2d' || data.viewMode === '3d' || data.viewMode === 'split'
         ? data.viewMode
         : 'split';
+    const sidebarWidth =
+      typeof data.sidebarWidth === 'number' && Number.isFinite(data.sidebarWidth)
+        ? clamp(data.sidebarWidth, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+        : DEFAULT_SIDEBAR_WIDTH;
+    const splitRatio =
+      typeof data.splitRatio === 'number' && Number.isFinite(data.splitRatio)
+        ? clamp(data.splitRatio, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)
+        : DEFAULT_SPLIT_RATIO;
 
     let rawDxf: RawDxfData | null = null;
     let customPart: ParsedPart | null = null;
@@ -107,6 +131,8 @@ function loadPersistedState(): {
       customPart,
       viewMode: validView,
       showAdvanced: Boolean(data.showAdvanced),
+      sidebarWidth,
+      splitRatio,
     };
   } catch {
     return fallback;
@@ -208,6 +234,10 @@ export function App() {
   const [params, setParams] = useState<PocketParams>(initial.snapshot.params);
   const [viewMode, setViewMode] = useState<ViewMode>(initial.viewMode);
   const [showAdvanced, setShowAdvanced] = useState(initial.showAdvanced);
+  const [sidebarWidth, setSidebarWidth] = useState(initial.sidebarWidth);
+  const [splitRatio, setSplitRatio] = useState(initial.splitRatio);
+  const [activeSplitter, setActiveSplitter] = useState<'sidebar' | 'split' | null>(null);
+  const viewportAreaRef = useRef<HTMLElement>(null);
   const [warningsDismissed, setWarningsDismissed] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -335,6 +365,8 @@ export function App() {
         rawDxf,
         viewMode,
         showAdvanced,
+        sidebarWidth,
+        splitRatio,
       };
       try {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -355,7 +387,53 @@ export function App() {
       }
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [params, sampleId, rawDxf, viewMode, showAdvanced]);
+  }, [params, sampleId, rawDxf, viewMode, showAdvanced, sidebarWidth, splitRatio]);
+
+  // Smooth panel splitter dragging
+  const startSidebarResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    setActiveSplitter('sidebar');
+    document.body.classList.add('resizing-col');
+
+    const onMove = (ev: PointerEvent) => {
+      setSidebarWidth(
+        clamp(startWidth + (ev.clientX - startX), MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+      );
+    };
+    const onUp = () => {
+      setActiveSplitter(null);
+      document.body.classList.remove('resizing-col');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startSplitResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const area = viewportAreaRef.current;
+    if (!area) return;
+    setActiveSplitter('split');
+    document.body.classList.add('resizing-col');
+
+    const onMove = (ev: PointerEvent) => {
+      const rect = area.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = (ev.clientX - rect.left) / rect.width;
+      setSplitRatio(clamp(ratio, MIN_SPLIT_RATIO, MAX_SPLIT_RATIO));
+    };
+    const onUp = () => {
+      setActiveSplitter(null);
+      document.body.classList.remove('resizing-col');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const activePart = useMemo<ParsedPart>(() => {
     if (customPart) return customPart;
@@ -602,7 +680,7 @@ export function App() {
       {/* Main Content */}
       <div className="workspace">
         {/* Left Parameter Inspector */}
-        <aside className="sidebar">
+        <aside className="sidebar" style={{ width: `${sidebarWidth}px` }}>
           <div className="inspector-titlebar">
             <span>Parametri pocket</span>
             <button
@@ -857,8 +935,19 @@ export function App() {
           </div>
         </aside>
 
+        {/* Sidebar ↔ Viewport Splitter */}
+        <div
+          className={`splitter ${activeSplitter === 'sidebar' ? 'dragging' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Redimensionează panoul lateral"
+          title="Trage pentru redimensionare · Dublu-click pentru reset"
+          onPointerDown={startSidebarResize}
+          onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+        />
+
         {/* Central Viewport Area */}
-        <main className="viewport-area">
+        <main className="viewport-area" ref={viewportAreaRef}>
           {errorMsg && (
             <div className="error-banner" role="alert">
               <AlertTriangle size={16} strokeWidth={1.6} />
@@ -874,9 +963,28 @@ export function App() {
           )}
 
           {(viewMode === '2d' || viewMode === 'split') && (
-            <section className="viewport-pane">
+            <section
+              className="viewport-pane"
+              style={
+                viewMode === 'split'
+                  ? { flex: `0 0 ${splitRatio * 100}%` }
+                  : undefined
+              }
+            >
               <Canvas2D part={activePart} result={result} params={params} />
             </section>
+          )}
+
+          {viewMode === 'split' && (
+            <div
+              className={`splitter ${activeSplitter === 'split' ? 'dragging' : ''}`}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Redimensionează panourile 2D și 3D"
+              title="Trage pentru redimensionare · Dublu-click pentru 50/50"
+              onPointerDown={startSplitResize}
+              onDoubleClick={() => setSplitRatio(DEFAULT_SPLIT_RATIO)}
+            />
           )}
 
           {(viewMode === '3d' || viewMode === 'split') && (
