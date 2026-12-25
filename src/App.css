@@ -1075,6 +1075,13 @@ body.resizing-col * {
   color: var(--text-primary);
 }
 
+.preset-btn.active {
+  border-color: var(--accent);
+  background: var(--chip-active-bg);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
 .vp-btn-danger {
   color: #f87171;
   border-color: rgba(239, 68, 68, 0.35);

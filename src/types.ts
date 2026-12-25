@@ -171,10 +171,11 @@ export const ENGINEERING_PRESETS: EngineeringPreset[] = [
   {
     id: 'cnc_heavy',
     label: 'Heavy Duty',
-    desc: 'Alu 6082 · nervuri 8 mm',
+    desc: 'Alu 6082 · 5 mm, nervuri 8 mm',
     patch: {
       materialId: 'alu6082',
-      thickness: 4.762,
+      thickness: 5.0,
+      thicknessUnit: 'mm',
       mode: 'through',
       wallMargin: 7.0,
       holeMargin: 7.0,
@@ -188,10 +189,11 @@ export const ENGINEERING_PRESETS: EngineeringPreset[] = [
   {
     id: 'laser',
     label: 'Laser / WJ',
-    desc: 'Tăiere fină · fillet 1.5 mm',
+    desc: 'Tăiere fină · 3 mm, fillet 1.5 mm',
     patch: {
       materialId: 'alu6061',
       thickness: 3.0,
+      thicknessUnit: 'mm',
       mode: 'through',
       wallMargin: 4.5,
       holeMargin: 4.0,
@@ -205,10 +207,11 @@ export const ENGINEERING_PRESETS: EngineeringPreset[] = [
   {
     id: 'print3d',
     label: '3D Print',
-    desc: 'PETG · 4 mm pereți',
+    desc: 'PETG · 5 mm, pereți 4 mm',
     patch: {
       materialId: 'petg',
       thickness: 5.0,
+      thicknessUnit: 'mm',
       mode: 'through',
       wallMargin: 4.0,
       holeMargin: 3.5,

@@ -1241,16 +1241,25 @@ export function App() {
               <span>Preset rapid</span>
             </div>
             <div className="preset-grid">
-              {ENGINEERING_PRESETS.map((pr) => (
-                <button
-                  key={pr.id}
-                  className="preset-btn"
-                  onClick={() => applyPreset(pr.patch)}
-                  title={pr.desc}
-                >
-                  {pr.label}
-                </button>
-              ))}
+              {ENGINEERING_PRESETS.map((pr) => {
+                const isActive = (
+                  Object.entries(pr.patch) as Array<[keyof PocketParams, PocketParams[keyof PocketParams]]>
+                ).every(([k, v]) =>
+                  typeof v === 'number' && typeof params[k] === 'number'
+                    ? Math.abs((params[k] as number) - v) < 0.03
+                    : params[k] === v
+                );
+                return (
+                  <button
+                    key={pr.id}
+                    className={`preset-btn ${isActive ? 'active' : ''}`}
+                    onClick={() => applyPreset(pr.patch)}
+                    title={pr.desc}
+                  >
+                    {pr.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
