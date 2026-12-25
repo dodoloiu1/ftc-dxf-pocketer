@@ -1,0 +1,232 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { Box, Maximize2 } from 'lucide-react';
+import {
+  MATERIAL_PRESETS,
+  type ParsedPart,
+  type PocketParams,
+  type PocketResult,
+} from '../types';
+import { buildPocketed3DGroup } from '../geometry/exporters';
+
+interface Viewer3DProps {
+  part: ParsedPart;
+  result: PocketResult;
+  params: PocketParams;
+}
+
+export const Viewer3D: React.FC<Viewer3DProps> = ({ part, result, params }) => {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const [wireframe, setWireframe] = useState(false);
+
+  const sceneRef = useRef<{
+    renderer: THREE.WebGLRenderer;
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    controls: OrbitControls;
+    partRoot: THREE.Group;
+    grid: THREE.GridHelper;
+  } | null>(null);
+
+  // Initialize Three.js once
+  useEffect(() => {
+    const el = mountRef.current;
+    if (!el) return;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#0d1117');
+
+    const camera = new THREE.PerspectiveCamera(
+      38,
+      Math.max(1, el.clientWidth) / Math.max(1, el.clientHeight),
+      0.5,
+      5000
+    );
+    camera.position.set(160, 140, 210);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(el.clientWidth, el.clientHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+    el.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.maxDistance = 2000;
+    controls.minDistance = 20;
+
+    // Studio CAD lighting
+    const hemi = new THREE.HemisphereLight('#dce8f7', '#1e293b', 0.9);
+    scene.add(hemi);
+
+    const key = new THREE.DirectionalLight('#ffffff', 1.6);
+    key.position.set(180, 260, 220);
+    key.castShadow = true;
+    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.camera.near = 10;
+    key.shadow.camera.far = 900;
+    const d = 220;
+    key.shadow.camera.left = -d;
+    key.shadow.camera.right = d;
+    key.shadow.camera.top = d;
+    key.shadow.camera.bottom = -d;
+    key.shadow.bias = -0.0005;
+    scene.add(key);
+
+    const rim = new THREE.DirectionalLight('#60a5fa', 0.55);
+    rim.position.set(-200, 90, -180);
+    scene.add(rim);
+
+    const grid = new THREE.GridHelper(500, 50, '#2a3545', '#171e28');
+    grid.position.y = -0.15;
+    scene.add(grid);
+
+    const partRoot = new THREE.Group();
+    // Lay plate flat on XZ build plate (CAD Z-up -> Three.js Y-up)
+    partRoot.rotation.x = -Math.PI * 0.5;
+    scene.add(partRoot);
+
+    sceneRef.current = { renderer, scene, camera, controls, partRoot, grid };
+
+    let rafId = 0;
+    const animate = () => {
+      rafId = requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    };
+    animate();
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        if (width > 10 && height > 10) {
+          camera.aspect = width / height;
+          camera.updateProjectionMatrix();
+          renderer.setSize(width, height);
+        }
+      }
+    });
+    ro.observe(el);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+      controls.dispose();
+      renderer.dispose();
+      el.removeChild(renderer.domElement);
+      sceneRef.current = null;
+    };
+  }, []);
+
+  const resetCamera = () => {
+    const ctx = sceneRef.current;
+    if (!ctx) return;
+    const maxDim = Math.max(part.bbox.width, part.bbox.height, 40);
+    ctx.camera.position.set(maxDim * 0.72, maxDim * 0.85, maxDim * 1.05);
+    ctx.controls.target.set(0, params.thickness * 0.5, 0);
+    ctx.controls.update();
+  };
+
+  // Refit camera only when a different part loads
+  const lastPartRef = useRef<ParsedPart | null>(null);
+  useEffect(() => {
+    if (lastPartRef.current !== part) {
+      lastPartRef.current = part;
+      resetCamera();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [part]);
+
+  // Rebuild pocketed 3D mesh when part / result / material / wireframe change
+  useEffect(() => {
+    const ctx = sceneRef.current;
+    if (!ctx) return;
+
+    // Dispose old meshes
+    while (ctx.partRoot.children.length > 0) {
+      const child = ctx.partRoot.children[0];
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => m.dispose());
+          } else {
+            obj.material.dispose();
+          }
+        }
+      });
+      ctx.partRoot.remove(child);
+    }
+
+    const preset =
+      MATERIAL_PRESETS.find((m) => m.id === params.materialId) ?? MATERIAL_PRESETS[0];
+    const mat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(preset.colorHex),
+      metalness: preset.metalness,
+      roughness: preset.roughness,
+      wireframe,
+      transparent: preset.id === 'polycarb',
+      opacity: preset.id === 'polycarb' ? 0.78 : 1,
+    });
+
+    const plateGroup = buildPocketed3DGroup(part, result, params, mat);
+
+    // Add crisp CAD feature edge outlines
+    if (!wireframe) {
+      const edgeMat = new THREE.LineBasicMaterial({
+        color: preset.id === 'carbon' ? '#64748b' : '#1e293b',
+        transparent: true,
+        opacity: 0.55,
+      });
+      const edgesToAdd: Array<{ parent: THREE.Object3D; lines: THREE.LineSegments }> = [];
+      plateGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          const edges = new THREE.EdgesGeometry(obj.geometry, 26);
+          const lines = new THREE.LineSegments(edges, edgeMat);
+          edgesToAdd.push({ parent: obj, lines });
+        }
+      });
+      for (const item of edgesToAdd) {
+        item.parent.add(item.lines);
+      }
+    }
+
+    ctx.partRoot.add(plateGroup);
+  }, [part, result, params, wireframe]);
+
+  return (
+    <div className="viewport-inner">
+      <div ref={mountRef} className="viewport-three" />
+
+      <div className="viewport-toolbar">
+        <button
+          className={`vp-btn ${wireframe ? 'active' : ''}`}
+          onClick={() => setWireframe((v) => !v)}
+          title="Comută wireframe"
+        >
+          <Box size={14} />
+          <span>Wireframe</span>
+        </button>
+        <button className="vp-btn" onClick={resetCamera} title="Resetează camera 3D">
+          <Maximize2 size={14} />
+          <span>Reset 3D</span>
+        </button>
+      </div>
+
+      <div className="viewport-legend">
+        <span className="legend-item">Stânga: Rotire</span>
+        <span className="legend-item">Dreapta: Pan</span>
+        <span className="legend-item">Scroll: Zoom</span>
+        <span className="cursor-readout">
+          Grosime {params.thickness.toFixed(2)} mm ·{' '}
+          {params.mode === 'through' ? 'Through' : `Blind ${params.pocketDepth.toFixed(2)} mm`}
+        </span>
+      </div>
+    </div>
+  );
+};
