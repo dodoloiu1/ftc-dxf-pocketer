@@ -35,7 +35,7 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({ part, result, params }) => {
     if (!el) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#0d1117');
+    scene.background = new THREE.Color('#09090a');
 
     const camera = new THREE.PerspectiveCamera(
       38,
@@ -60,11 +60,11 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({ part, result, params }) => {
     controls.maxDistance = 2000;
     controls.minDistance = 20;
 
-    // Studio CAD lighting
-    const hemi = new THREE.HemisphereLight('#dce8f7', '#1e293b', 0.9);
+    // Clean neutral studio lighting
+    const hemi = new THREE.HemisphereLight('#f4f4f5', '#18181b', 0.95);
     scene.add(hemi);
 
-    const key = new THREE.DirectionalLight('#ffffff', 1.6);
+    const key = new THREE.DirectionalLight('#ffffff', 1.65);
     key.position.set(180, 260, 220);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
@@ -78,11 +78,11 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({ part, result, params }) => {
     key.shadow.bias = -0.0005;
     scene.add(key);
 
-    const rim = new THREE.DirectionalLight('#60a5fa', 0.55);
+    const rim = new THREE.DirectionalLight('#f4f4f5', 0.5);
     rim.position.set(-200, 90, -180);
     scene.add(rim);
 
-    const grid = new THREE.GridHelper(500, 50, '#2a3545', '#171e28');
+    const grid = new THREE.GridHelper(500, 50, '#2a2a2e', '#17171a');
     grid.position.y = -0.15;
     scene.add(grid);
 
@@ -209,22 +209,21 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({ part, result, params }) => {
           onClick={() => setWireframe((v) => !v)}
           title="Comută wireframe"
         >
-          <Box size={14} />
+          <Box size={14} strokeWidth={1.6} />
           <span>Wireframe</span>
         </button>
         <button className="vp-btn" onClick={resetCamera} title="Resetează camera 3D">
-          <Maximize2 size={14} />
+          <Maximize2 size={14} strokeWidth={1.6} />
           <span>Reset 3D</span>
         </button>
       </div>
 
       <div className="viewport-legend">
-        <span className="legend-item">Stânga: Rotire</span>
-        <span className="legend-item">Dreapta: Pan</span>
-        <span className="legend-item">Scroll: Zoom</span>
+        <span className="legend-item">Stânga: rotire</span>
+        <span className="legend-item">Dreapta: pan</span>
+        <span className="legend-item">Scroll: zoom</span>
         <span className="cursor-readout">
-          Grosime {params.thickness.toFixed(2)} mm ·{' '}
-          {params.mode === 'through' ? 'Through' : `Blind ${params.pocketDepth.toFixed(2)} mm`}
+          {params.thickness.toFixed(2)} mm  {params.mode === 'through' ? 'Through' : `Blind ${params.pocketDepth.toFixed(2)} mm`}
         </span>
       </div>
     </div>

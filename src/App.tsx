@@ -65,44 +65,51 @@ const ParamSlider: React.FC<ParamSliderProps> = ({
   step,
   unit = 'mm',
   onChange,
-}) => (
-  <div className="param-row">
-    <div className="param-head">
-      <span
-        className="param-label"
+}) => {
+  const clamped = Math.max(min, Math.min(max, value));
+  const pct = max > min ? ((clamped - min) / (max - min)) * 100 : 0;
+  const isModified = Math.abs(value - defaultValue) > 1e-4;
+
+  return (
+    <div className="param-row">
+      <div className="param-head">
+        <span
+          className="param-label-wrap"
+          onDoubleClick={() => onChange(defaultValue)}
+          title={`Dublu-click pentru reset la ${defaultValue} ${unit}`}
+        >
+          <span className="param-label">{label}</span>
+          {isModified && <span className="modified-dot" aria-label="Modificat" />}
+        </span>
+        <span className="param-input-wrap">
+          <input
+            className="param-num"
+            type="number"
+            step={step}
+            value={Number.isFinite(value) ? Number(value.toFixed(3)) : 0}
+            onChange={(e) => {
+              const v = parseFloat(e.target.value);
+              if (Number.isFinite(v)) onChange(v);
+            }}
+          />
+          <span className="param-unit">{unit}</span>
+        </span>
+      </div>
+      <input
+        className="param-slider"
+        style={{ ['--pct' as string]: `${pct}%` }}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={clamped}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
         onDoubleClick={() => onChange(defaultValue)}
-        title={`Dublu-click pentru reset (${defaultValue} ${unit})`}
-        style={{ cursor: 'pointer' }}
-      >
-        {label}
-      </span>
-      <span className="param-input-wrap">
-        <input
-          className="param-num"
-          type="number"
-          step={step}
-          value={Number.isFinite(value) ? Number(value.toFixed(3)) : 0}
-          onChange={(e) => {
-            const v = parseFloat(e.target.value);
-            if (Number.isFinite(v)) onChange(v);
-          }}
-        />
-        <span className="param-unit">{unit}</span>
-      </span>
+        title={`Dublu-click pentru reset la ${defaultValue} ${unit}`}
+      />
     </div>
-    <input
-      className="param-slider"
-      type="range"
-      min={min}
-      max={max}
-      step={step}
-      value={Math.max(min, Math.min(max, value))}
-      onChange={(e) => onChange(parseFloat(e.target.value))}
-      onDoubleClick={() => onChange(defaultValue)}
-      title={`Dublu-click pentru reset la ${defaultValue} ${unit}`}
-    />
-  </div>
-);
+  );
+};
 
 export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -230,17 +237,14 @@ export function App() {
       <header className="topbar">
         <div className="topbar-left">
           <div className="brand">
-            <div className="brand-mark">
-              <Hexagon size={17} strokeWidth={2.2} />
-            </div>
-            <div className="brand-text">
-              <span className="brand-title">FTC Pocketer</span>
-              <span className="brand-sub">DXF → DXF / STL</span>
-            </div>
+            <span className="brand-mark" aria-hidden="true">
+              <Hexagon size={18} strokeWidth={1.8} />
+            </span>
+            <span className="brand-title">FTC Pocketer</span>
           </div>
 
           <button className="btn" onClick={() => fileInputRef.current?.click()}>
-            <Upload size={14} />
+            <Upload size={15} strokeWidth={1.6} />
             <span>Încarcă DXF</span>
           </button>
 
@@ -248,14 +252,14 @@ export function App() {
             className="sample-select"
             value={sampleId}
             onChange={(e) => handleSampleChange(e.target.value)}
-            title="Alege un exemplu FTC sau fișierul tău"
+            title="Alege o piesă exemplu sau fișierul încărcat"
           >
             {customPart && (
-              <option value="custom">📄 {customPart.name}.dxf</option>
+              <option value="custom">{customPart.name}.dxf</option>
             )}
             {SAMPLE_PARTS.map((sp) => (
               <option key={sp.id} value={sp.id}>
-                Exemplu: {sp.label} ({sp.subtitle})
+                {sp.label} ({sp.subtitle})
               </option>
             ))}
           </select>
@@ -267,30 +271,30 @@ export function App() {
               className={`seg-btn ${viewMode === '2d' ? 'active' : ''}`}
               onClick={() => setViewMode('2d')}
             >
-              <Square size={12} /> 2D
+              <Square size={14} strokeWidth={1.6} /> 2D
             </button>
             <button
               className={`seg-btn ${viewMode === 'split' ? 'active' : ''}`}
               onClick={() => setViewMode('split')}
             >
-              <Columns2 size={13} /> Split
+              <Columns2 size={14} strokeWidth={1.6} /> Split
             </button>
             <button
               className={`seg-btn ${viewMode === '3d' ? 'active' : ''}`}
               onClick={() => setViewMode('3d')}
             >
-              <Box size={13} /> 3D
+              <Box size={14} strokeWidth={1.6} /> 3D
             </button>
           </div>
         </div>
 
         <div className="topbar-right">
           <button
-            className="btn btn-cyan"
+            className="btn"
             onClick={handleExportDXF}
             title="Descarcă DXF cu straturi separate: OUTER, HOLES, POCKETS"
           >
-            <FileCode2 size={14} />
+            <FileCode2 size={15} strokeWidth={1.6} />
             <span>Export DXF</span>
           </button>
           <button
@@ -298,7 +302,7 @@ export function App() {
             onClick={handleExportSTL}
             title="Descarcă model 3D STL binar în milimetri"
           >
-            <Download size={14} />
+            <Download size={15} strokeWidth={1.6} />
             <span>Export STL</span>
           </button>
         </div>
@@ -310,14 +314,14 @@ export function App() {
         <aside className="sidebar">
           <div className="section">
             <div className="section-header">
-              <span>Model Pocket</span>
+              <span>Model pocket</span>
               <button
-                className="chip"
+                className="reset-link"
                 onClick={() => setParams(DEFAULT_PARAMS)}
-                title="Resetează parametrii la valori FTC standard"
+                title="Resetează toți parametrii"
               >
-                <RotateCcw size={10} style={{ marginRight: 3, verticalAlign: -1 }} />
-                Reset
+                <RotateCcw size={12} strokeWidth={1.6} />
+                <span>Reset</span>
               </button>
             </div>
             <div className="pattern-grid">
@@ -338,20 +342,20 @@ export function App() {
                 className={`mode-btn ${params.mode === 'through' ? 'active' : ''}`}
                 onClick={() => updateParam('mode', 'through')}
               >
-                Through (străpuns)
+                Through
               </button>
               <button
                 className={`mode-btn ${params.mode === 'blind' ? 'active' : ''}`}
                 onClick={() => updateParam('mode', 'blind')}
               >
-                Blind (adâncime)
+                Blind
               </button>
             </div>
           </div>
 
           <div className="section">
             <div className="section-header">
-              <span>Dimensiuni (mm)</span>
+              <span>Dimensiuni</span>
             </div>
 
             <ParamSlider
@@ -532,7 +536,7 @@ export function App() {
 
           <div className="section">
             <div className="section-header">
-              <span>Material (calcul greutate)</span>
+              <span>Material</span>
             </div>
             <select
               className="mat-select"
@@ -562,7 +566,7 @@ export function App() {
         <main className="viewport-area">
           {errorMsg && (
             <div className="error-banner" role="alert">
-              <AlertTriangle size={15} />
+              <AlertTriangle size={16} strokeWidth={1.6} />
               <span>{errorMsg}</span>
               <button
                 className="error-close"
@@ -594,24 +598,27 @@ export function App() {
       <footer className="statusbar">
         <div className="stat-group">
           <div className="stat-item">
-            <span className="stat-k">Gabarit:</span>
+            <span className="stat-k">Gabarit</span>
             <span className="stat-v">
               {activePart.bbox.width.toFixed(1)} × {activePart.bbox.height.toFixed(1)} ×{' '}
               {params.thickness.toFixed(2)} mm
             </span>
           </div>
           <div className="stat-item">
-            <span className="stat-k">Pocket-uri:</span>
+            <span className="stat-k">Pocket-uri</span>
             <span className="stat-v">{s.pocketCount}</span>
           </div>
           <div className="stat-item">
-            <span className="stat-k">Greutate:</span>
+            <span className="stat-k">Greutate</span>
             <span className="stat-v">
               {s.originalWeightG.toFixed(1)} g → {s.finalWeightG.toFixed(1)} g
             </span>
           </div>
-          <div className="stat-saved">
-            −{s.savedPercent.toFixed(1)}% ({s.savedWeightG.toFixed(1)} g)
+          <div className="stat-item">
+            <span className="stat-k">Economie</span>
+            <span className="stat-saved-val">
+              −{s.savedPercent.toFixed(1)}% ({s.savedWeightG.toFixed(1)} g)
+            </span>
           </div>
         </div>
 
@@ -621,7 +628,7 @@ export function App() {
               className="warn-trigger"
               onClick={() => setShowWarnings((v) => !v)}
             >
-              <AlertTriangle size={13} />
+              <AlertTriangle size={14} strokeWidth={1.6} />
               <span>
                 {allWarnings.length} {allWarnings.length === 1 ? 'atenționare' : 'atenționări'}
               </span>

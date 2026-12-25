@@ -94,13 +94,13 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
     if (!ctx) return;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // Technical dark background
-    ctx.fillStyle = '#0d1117';
+    // Matte carbon-black CAD background
+    ctx.fillStyle = '#09090a';
     ctx.fillRect(0, 0, size.w, size.h);
 
     const { scale, tx, ty } = view;
 
-    // Adaptive CAD grid
+    // Adaptive CAD grid (pure neutral white-alpha)
     if (showGrid) {
       const targetPx = 48;
       const rawStep = targetPx / scale;
@@ -134,19 +134,16 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
       };
 
       if (minor * scale >= 6) {
-        drawGridLines(minor, 'rgba(148, 163, 184, 0.045)');
+        drawGridLines(minor, 'rgba(255, 255, 255, 0.03)');
       }
-      drawGridLines(step, 'rgba(148, 163, 184, 0.11)');
+      drawGridLines(step, 'rgba(255, 255, 255, 0.075)');
 
-      // Origin axes
-      ctx.lineWidth = 1.25;
-      ctx.strokeStyle = 'rgba(239, 68, 68, 0.35)';
+      // Quiet neutral origin axes
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
       ctx.beginPath();
       ctx.moveTo(0, ty);
       ctx.lineTo(size.w, ty);
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(34, 197, 94, 0.35)';
-      ctx.beginPath();
       ctx.moveTo(tx, 0);
       ctx.lineTo(tx, size.h);
       ctx.stroke();
@@ -157,7 +154,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
     ctx.translate(tx, ty);
     ctx.scale(scale, -scale);
 
-    // 1. Solid plate material fill (outer minus original holes)
+    // 1. Solid plate material fill (matte dark graphite)
     ctx.beginPath();
     for (const region of part.regions) {
       traceLoop(ctx, region.outer);
@@ -165,10 +162,10 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
         traceLoop(ctx, h);
       }
     }
-    ctx.fillStyle = '#1f2937';
+    ctx.fillStyle = '#1b1b1e';
     ctx.fill('evenodd');
 
-    // 2. Safe Zone overlay (optional)
+    // 2. Safe Zone overlay (optional, subtle dashed white)
     if (showSafeZone && result.safeZones.length > 0) {
       ctx.beginPath();
       for (const sz of result.safeZones) {
@@ -177,16 +174,16 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
           traceLoop(ctx, isl);
         }
       }
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.09)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
       ctx.fill('evenodd');
-      ctx.strokeStyle = 'rgba(52, 211, 153, 0.75)';
-      ctx.lineWidth = 1.2 / scale;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 1 / scale;
       ctx.setLineDash([5 / scale, 4 / scale]);
       ctx.stroke();
       ctx.setLineDash([]);
     }
 
-    // 3. Pockets fill & stroke (supports islands inside Full Pocket)
+    // 3. Pockets fill & stroke (safety orange — the single bright moment)
     if (result.pockets.length > 0) {
       ctx.beginPath();
       for (const pk of result.pockets) {
@@ -195,14 +192,13 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
           traceLoop(ctx, isl);
         }
       }
-      ctx.fillStyle = params.mode === 'through' ? '#0d1117' : '#131a24';
+      ctx.fillStyle = params.mode === 'through' ? '#09090a' : '#121214';
       ctx.fill('evenodd');
 
       ctx.strokeStyle = '#f97316';
       ctx.lineWidth = 1.4 / scale;
       ctx.stroke();
 
-      // Inner translucent amber highlight
       ctx.fillStyle =
         params.mode === 'through'
           ? 'rgba(249, 115, 22, 0.14)'
@@ -210,18 +206,18 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
       ctx.fill('evenodd');
     }
 
-    // 4. Outer contours
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.lineWidth = 1.8 / scale;
+    // 4. Outer contours (crisp white)
+    ctx.strokeStyle = '#f4f4f5';
+    ctx.lineWidth = 1.6 / scale;
     ctx.beginPath();
     for (const region of part.regions) {
       traceLoop(ctx, region.outer);
     }
     ctx.stroke();
 
-    // 5. Original holes (cyan)
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 1.5 / scale;
+    // 5. Original holes (neutral light grey)
+    ctx.strokeStyle = '#a1a1aa';
+    ctx.lineWidth = 1.4 / scale;
     ctx.beginPath();
     for (const region of part.regions) {
       for (const h of region.holes) {
@@ -232,7 +228,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
 
     ctx.restore();
 
-    // 6. Overall dimension callouts (screen-space crisp typography)
+    // 6. Overall dimension callouts
     if (showDims) {
       const { minX, minY, maxX, maxY, width, height } = part.bbox;
       const sx1 = tx + minX * scale;
@@ -240,10 +236,9 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
       const syTop = ty - maxY * scale;
       const syBot = ty - minY * scale;
 
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
-      ctx.fillStyle = '#cbd5e1';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
       ctx.lineWidth = 1;
-      ctx.font = '500 11px "JetBrains Mono", monospace';
+      ctx.font = '500 11px "IBM Plex Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
@@ -260,9 +255,9 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
 
       const wLabel = `${width.toFixed(1)} mm`;
       const wm = ctx.measureText(wLabel).width + 10;
-      ctx.fillStyle = '#0d1117';
+      ctx.fillStyle = '#09090a';
       ctx.fillRect((sx1 + sx2 - wm) * 0.5, dy - 8, wm, 16);
-      ctx.fillStyle = '#e2e8f0';
+      ctx.fillStyle = '#f4f4f5';
       ctx.fillText(wLabel, (sx1 + sx2) * 0.5, dy);
 
       // Right vertical dimension
@@ -281,9 +276,9 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
       ctx.translate(dx, (syTop + syBot) * 0.5);
       ctx.rotate(-Math.PI * 0.5);
       const hm = ctx.measureText(hLabel).width + 10;
-      ctx.fillStyle = '#0d1117';
+      ctx.fillStyle = '#09090a';
       ctx.fillRect(-hm * 0.5, -8, hm, 16);
-      ctx.fillStyle = '#e2e8f0';
+      ctx.fillStyle = '#f4f4f5';
       ctx.fillText(hLabel, 0, 0);
       ctx.restore();
     }
@@ -356,7 +351,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
           onClick={() => setShowGrid((v) => !v)}
           title="Grilă milimetrică"
         >
-          <Grid size={14} />
+          <Grid size={14} strokeWidth={1.6} />
           <span>Grilă</span>
         </button>
         <button
@@ -364,7 +359,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
           onClick={() => setShowSafeZone((v) => !v)}
           title="Afișează zona sigură (după margini perete și găuri)"
         >
-          <ShieldAlert size={14} />
+          <ShieldAlert size={14} strokeWidth={1.6} />
           <span>Zonă sigură</span>
         </button>
         <button
@@ -372,11 +367,11 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
           onClick={() => setShowDims((v) => !v)}
           title="Cote gabarit"
         >
-          <Ruler size={14} />
+          <Ruler size={14} strokeWidth={1.6} />
           <span>Cote</span>
         </button>
         <button className="vp-btn" onClick={fitView} title="Încadrează piesa (dublu-click)">
-          <Maximize2 size={14} />
+          <Maximize2 size={14} strokeWidth={1.6} />
           <span>Fit</span>
         </button>
       </div>
@@ -390,11 +385,11 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({ part, result, params }) => {
           <i className="swatch swatch-hole" /> Găuri
         </span>
         <span className="legend-item">
-          <i className="swatch swatch-pocket" /> Pocket ({params.mode === 'through' ? 'Through' : `Blind ${params.pocketDepth}mm`})
+          <i className="swatch swatch-pocket" /> Pocket ({params.mode === 'through' ? 'Through' : `Blind ${params.pocketDepth} mm`})
         </span>
         {cursorMm && (
           <span className="cursor-readout">
-            X {cursorMm.x.toFixed(1)} · Y {cursorMm.y.toFixed(1)} mm
+            X {cursorMm.x.toFixed(1)}  Y {cursorMm.y.toFixed(1)} mm
           </span>
         )}
       </div>
