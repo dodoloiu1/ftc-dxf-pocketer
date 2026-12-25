@@ -675,6 +675,38 @@ input[type='range'].param-slider::-moz-range-thumb {
   color: var(--text-primary);
 }
 
+.unit-mini-switch {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--bg-input);
+}
+
+.unit-mini-btn {
+  height: 20px;
+  padding: 0 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.unit-mini-btn:first-child {
+  border-right: 1px solid var(--border);
+}
+
+.unit-mini-btn:hover {
+  color: var(--text-primary);
+}
+
+.unit-mini-btn.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
 .two-col {
   display: grid;
   grid-template-columns: 1fr 1fr;

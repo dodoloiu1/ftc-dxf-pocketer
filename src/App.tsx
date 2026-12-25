@@ -103,10 +103,17 @@ const PATTERNS: Array<{ id: PatternType; label: string; desc: string }> = [
   { id: 'offset', label: 'Full Pocket', desc: 'Offset' },
 ];
 
-const THICKNESS_PRESETS = [
+const THICKNESS_PRESETS_MM = [
   { label: '2 mm', val: 2.0 },
+  { label: '3 mm', val: 3.0 },
+  { label: '4 mm', val: 4.0 },
+  { label: '5 mm', val: 5.0 },
+];
+
+const THICKNESS_PRESETS_IN = [
+  { label: '1/16"', val: 1.5875 },
   { label: '1/8"', val: 3.175 },
-  { label: '3/16"', val: 4.762 },
+  { label: '3/16"', val: 4.7625 },
   { label: '1/4"', val: 6.35 },
 ];
 
@@ -1027,12 +1034,12 @@ export function App() {
           <span className="tb-sep" />
 
           <button
-            className="btn btn-icon"
+            className="btn"
             onClick={handleExportSVG}
-            title="Descarcă SVG 1:1 (pentru portofoliu sau laser)"
-            aria-label="Export SVG"
+            title="Descarcă imagine vector SVG 1:1 (pentru portofoliu sau laser)"
           >
             <FileImage size={14} strokeWidth={1.6} />
+            <span>Export SVG</span>
           </button>
           <button
             className="btn"
@@ -1283,22 +1290,55 @@ export function App() {
           <div className="section">
             <div className="section-header">
               <span>Dimensiuni</span>
+              <div className="unit-mini-switch" role="group" aria-label="Unitate grosime">
+                <button
+                  className={`unit-mini-btn ${params.thicknessUnit !== 'in' ? 'active' : ''}`}
+                  onClick={() => updateParam('thicknessUnit', 'mm', false)}
+                  title="Grosime în milimetri"
+                >
+                  mm
+                </button>
+                <button
+                  className={`unit-mini-btn ${params.thicknessUnit === 'in' ? 'active' : ''}`}
+                  onClick={() => updateParam('thicknessUnit', 'in', false)}
+                  title="Grosime în inch"
+                >
+                  in
+                </button>
+              </div>
             </div>
 
-            <ParamSlider
-              label="Grosime placă (STL)"
-              value={params.thickness}
-              defaultValue={DEFAULT_PARAMS.thickness}
-              min={1}
-              max={15}
-              step={0.125}
-              onChange={(v, c) => updateParam('thickness', Math.max(0.2, v), c)}
-            />
+            {params.thicknessUnit === 'in' ? (
+              <ParamSlider
+                label="Grosime placă (STL)"
+                value={Number((params.thickness / 25.4).toFixed(4))}
+                defaultValue={Number((DEFAULT_PARAMS.thickness / 25.4).toFixed(4))}
+                min={0.04}
+                max={0.6}
+                step={0.005}
+                unit="in"
+                onChange={(v, c) => updateParam('thickness', Math.max(0.2, v * 25.4), c)}
+              />
+            ) : (
+              <ParamSlider
+                label="Grosime placă (STL)"
+                value={params.thickness}
+                defaultValue={DEFAULT_PARAMS.thickness}
+                min={1}
+                max={15}
+                step={0.1}
+                unit="mm"
+                onChange={(v, c) => updateParam('thickness', Math.max(0.2, v), c)}
+              />
+            )}
             <div className="chip-row">
-              {THICKNESS_PRESETS.map((tp) => (
+              {(params.thicknessUnit === 'in'
+                ? THICKNESS_PRESETS_IN
+                : THICKNESS_PRESETS_MM
+              ).map((tp) => (
                 <button
                   key={tp.label}
-                  className={`chip ${Math.abs(params.thickness - tp.val) < 0.02 ? 'active' : ''}`}
+                  className={`chip ${Math.abs(params.thickness - tp.val) < 0.03 ? 'active' : ''}`}
                   onClick={() => updateParam('thickness', tp.val, false)}
                 >
                   {tp.label}

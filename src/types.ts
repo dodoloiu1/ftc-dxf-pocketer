@@ -100,10 +100,13 @@ export const MATERIAL_PRESETS: MaterialPreset[] = [
   },
 ];
 
+export type ThicknessUnit = 'mm' | 'in';
+
 export interface PocketParams {
   pattern: PatternType;
   mode: PocketMode;
-  thickness: number; // mm
+  thickness: number; // always stored internally in mm
+  thicknessUnit: ThicknessUnit; // display/input unit for thickness
   pocketDepth: number; // mm (used when mode === 'blind')
   wallMargin: number; // mm from outer boundary
   holeMargin: number; // mm around holes
@@ -122,7 +125,8 @@ export interface PocketParams {
 export const DEFAULT_PARAMS: PocketParams = {
   pattern: 'truss',
   mode: 'through',
-  thickness: 3.175, // 1/8" FTC standard aluminum
+  thickness: 4.0, // default 4 mm
+  thicknessUnit: 'mm',
   pocketDepth: 2.0,
   wallMargin: 6.0,
   holeMargin: 5.5,
@@ -153,6 +157,7 @@ export const ENGINEERING_PRESETS: EngineeringPreset[] = [
     patch: {
       materialId: 'alu6082',
       thickness: 3.175,
+      thicknessUnit: 'in',
       mode: 'through',
       wallMargin: 6.0,
       holeMargin: 5.5,

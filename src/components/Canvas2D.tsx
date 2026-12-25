@@ -654,10 +654,10 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           <button
             className={`vp-btn ${tool === 'keepout' ? 'active' : ''}`}
             onClick={() => onToolChange('keepout')}
-            title="Trage un dreptunghi pentru a păstra o zonă solidă (K)"
+            title="Keep solid: trage un dreptunghi ca să păstrezi zona solidă fără pocket-uri (K)"
           >
             <SquarePlus size={12} strokeWidth={1.6} />
-            <span>Zonă</span>
+            <span>Keep solid</span>
           </button>
           {hasManualEdits && (
             <button
