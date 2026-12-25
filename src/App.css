@@ -87,6 +87,12 @@
   color: var(--text-secondary);
 }
 
+.btn-icon {
+  width: 32px;
+  padding: 0;
+  justify-content: center;
+}
+
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);

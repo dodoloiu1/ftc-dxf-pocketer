@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Box,
@@ -8,8 +8,10 @@ import {
   Download,
   FileCode2,
   Hexagon,
+  Redo2,
   RotateCcw,
   Square,
+  Undo2,
   Upload,
 } from 'lucide-react';
 import {
@@ -29,6 +31,87 @@ import { Viewer3D } from './components/Viewer3D';
 import './App.css';
 
 type ViewMode = '2d' | '3d' | 'split';
+
+interface RawDxfData {
+  text: string;
+  name: string;
+}
+
+interface Snapshot {
+  params: PocketParams;
+  sampleId: string;
+  rawDxf: RawDxfData | null;
+}
+
+interface PersistedState extends Snapshot {
+  viewMode: ViewMode;
+  showAdvanced: boolean;
+}
+
+const STORAGE_KEY = 'ftc-pocketer-state-v1';
+const MAX_HISTORY = 60;
+const COALESCE_MS = 450;
+
+function loadPersistedState(): {
+  snapshot: Snapshot;
+  customPart: ParsedPart | null;
+  viewMode: ViewMode;
+  showAdvanced: boolean;
+} {
+  const fallback = {
+    snapshot: { params: DEFAULT_PARAMS, sampleId: 'topplate', rawDxf: null },
+    customPart: null,
+    viewMode: 'split' as ViewMode,
+    showAdvanced: false,
+  };
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return fallback;
+    const data = JSON.parse(raw) as Partial<PersistedState>;
+    const mergedParams: PocketParams = {
+      ...DEFAULT_PARAMS,
+      ...(data.params ?? {}),
+    };
+    const validView: ViewMode =
+      data.viewMode === '2d' || data.viewMode === '3d' || data.viewMode === 'split'
+        ? data.viewMode
+        : 'split';
+
+    let rawDxf: RawDxfData | null = null;
+    let customPart: ParsedPart | null = null;
+    let sampleId =
+      typeof data.sampleId === 'string' ? data.sampleId : 'topplate';
+
+    if (
+      data.rawDxf &&
+      typeof data.rawDxf.text === 'string' &&
+      typeof data.rawDxf.name === 'string'
+    ) {
+      try {
+        customPart = parseDxfString(
+          data.rawDxf.text,
+          data.rawDxf.name,
+          mergedParams.unitOverride
+        );
+        rawDxf = { text: data.rawDxf.text, name: data.rawDxf.name };
+        sampleId = 'custom';
+      } catch {
+        sampleId = 'topplate';
+      }
+    } else if (!SAMPLE_PARTS.some((s) => s.id === sampleId)) {
+      sampleId = 'topplate';
+    }
+
+    return {
+      snapshot: { params: mergedParams, sampleId, rawDxf },
+      customPart,
+      viewMode: validView,
+      showAdvanced: Boolean(data.showAdvanced),
+    };
+  } catch {
+    return fallback;
+  }
+}
 
 const PATTERNS: Array<{ id: PatternType; label: string; desc: string }> = [
   { id: 'truss', label: 'Adaptive Truss', desc: 'Stil Lighten / FTC' },
@@ -113,15 +196,166 @@ const ParamSlider: React.FC<ParamSliderProps> = ({
 
 export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [sampleId, setSampleId] = useState<string>('topplate');
-  const [rawDxf, setRawDxf] = useState<{ text: string; name: string } | null>(null);
-  const [customPart, setCustomPart] = useState<ParsedPart | null>(null);
-  const [params, setParams] = useState<PocketParams>(DEFAULT_PARAMS);
-  const [viewMode, setViewMode] = useState<ViewMode>('split');
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const initialRef = useRef<ReturnType<typeof loadPersistedState> | null>(null);
+  if (initialRef.current === null) {
+    initialRef.current = loadPersistedState();
+  }
+  const initial = initialRef.current;
+
+  const [sampleId, setSampleId] = useState<string>(initial.snapshot.sampleId);
+  const [rawDxf, setRawDxf] = useState<RawDxfData | null>(initial.snapshot.rawDxf);
+  const [customPart, setCustomPart] = useState<ParsedPart | null>(initial.customPart);
+  const [params, setParams] = useState<PocketParams>(initial.snapshot.params);
+  const [viewMode, setViewMode] = useState<ViewMode>(initial.viewMode);
+  const [showAdvanced, setShowAdvanced] = useState(initial.showAdvanced);
   const [showWarnings, setShowWarnings] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+
+  // Undo / Redo history
+  const currentSnapRef = useRef<Snapshot>(initial.snapshot);
+  const pastRef = useRef<Snapshot[]>([]);
+  const futureRef = useRef<Snapshot[]>([]);
+  const lastCoalesceRef = useRef<{ key: string | null; at: number }>({ key: null, at: 0 });
+  const [historyMeta, setHistoryMeta] = useState({ canUndo: false, canRedo: false });
+
+  useEffect(() => {
+    currentSnapRef.current = { params, sampleId, rawDxf };
+  }, [params, sampleId, rawDxf]);
+
+  const syncHistoryMeta = useCallback(() => {
+    setHistoryMeta({
+      canUndo: pastRef.current.length > 0,
+      canRedo: futureRef.current.length > 0,
+    });
+  }, []);
+
+  const applySnapshot = useCallback((snap: Snapshot) => {
+    setErrorMsg(null);
+    setParams(snap.params);
+    setSampleId(snap.sampleId);
+    setRawDxf(snap.rawDxf);
+    if (snap.rawDxf) {
+      try {
+        setCustomPart(
+          parseDxfString(snap.rawDxf.text, snap.rawDxf.name, snap.params.unitOverride)
+        );
+      } catch {
+        setCustomPart(null);
+        setSampleId('topplate');
+      }
+    } else {
+      setCustomPart(null);
+    }
+    currentSnapRef.current = snap;
+  }, []);
+
+  const pushHistory = useCallback(
+    (next: Snapshot, coalesceKey?: string) => {
+      const prev = currentSnapRef.current;
+      const now = Date.now();
+      const canCoalesce =
+        Boolean(coalesceKey) &&
+        lastCoalesceRef.current.key === coalesceKey &&
+        now - lastCoalesceRef.current.at < COALESCE_MS;
+
+      if (!canCoalesce) {
+        pastRef.current.push({
+          params: { ...prev.params },
+          sampleId: prev.sampleId,
+          rawDxf: prev.rawDxf,
+        });
+        if (pastRef.current.length > MAX_HISTORY) {
+          pastRef.current.shift();
+        }
+      }
+      futureRef.current = [];
+      lastCoalesceRef.current = { key: coalesceKey ?? null, at: now };
+      currentSnapRef.current = next;
+      syncHistoryMeta();
+    },
+    [syncHistoryMeta]
+  );
+
+  const handleUndo = useCallback(() => {
+    const prev = pastRef.current.pop();
+    if (!prev) return;
+    const curr = currentSnapRef.current;
+    futureRef.current.push({
+      params: { ...curr.params },
+      sampleId: curr.sampleId,
+      rawDxf: curr.rawDxf,
+    });
+    lastCoalesceRef.current = { key: null, at: 0 };
+    applySnapshot(prev);
+    syncHistoryMeta();
+  }, [applySnapshot, syncHistoryMeta]);
+
+  const handleRedo = useCallback(() => {
+    const next = futureRef.current.pop();
+    if (!next) return;
+    const curr = currentSnapRef.current;
+    pastRef.current.push({
+      params: { ...curr.params },
+      sampleId: curr.sampleId,
+      rawDxf: curr.rawDxf,
+    });
+    lastCoalesceRef.current = { key: null, at: 0 };
+    applySnapshot(next);
+    syncHistoryMeta();
+  }, [applySnapshot, syncHistoryMeta]);
+
+  // Global keyboard shortcuts: Ctrl+Z / Cmd+Z (undo), Ctrl+Shift+Z / Ctrl+Y (redo)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'TEXTAREA' || (target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'text'))) {
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if ((k === 'z' && e.shiftKey) || k === 'y') {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
+
+  // Auto-save full state to localStorage (debounced 200ms)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const payload: PersistedState = {
+        params,
+        sampleId,
+        rawDxf,
+        viewMode,
+        showAdvanced,
+      };
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // Quota exceeded (e.g. very large DXF) — still persist parameters & preferences
+        try {
+          window.localStorage.setItem(
+            STORAGE_KEY,
+            JSON.stringify({
+              ...payload,
+              rawDxf: null,
+              sampleId: sampleId === 'custom' ? 'topplate' : sampleId,
+            })
+          );
+        } catch {
+          // ignore if storage is unavailable
+        }
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [params, sampleId, rawDxf, viewMode, showAdvanced]);
 
   const activePart = useMemo<ParsedPart>(() => {
     if (customPart) return customPart;
@@ -139,8 +373,29 @@ export function App() {
   const activeMaterial =
     MATERIAL_PRESETS.find((m) => m.id === params.materialId) ?? MATERIAL_PRESETS[0];
 
-  const updateParam = <K extends keyof PocketParams>(key: K, val: PocketParams[K]) => {
-    setParams((prev) => ({ ...prev, [key]: val }));
+  const updateParam = <K extends keyof PocketParams>(
+    key: K,
+    val: PocketParams[K],
+    coalesce = true
+  ) => {
+    const curr = currentSnapRef.current;
+    if (Object.is(curr.params[key], val)) return;
+    const nextParams: PocketParams = { ...curr.params, [key]: val };
+    pushHistory(
+      { params: nextParams, sampleId: curr.sampleId, rawDxf: curr.rawDxf },
+      coalesce ? String(key) : undefined
+    );
+    setParams(nextParams);
+  };
+
+  const handleResetAllParams = () => {
+    const curr = currentSnapRef.current;
+    pushHistory({
+      params: DEFAULT_PARAMS,
+      sampleId: curr.sampleId,
+      rawDxf: curr.rawDxf,
+    });
+    setParams(DEFAULT_PARAMS);
   };
 
   const loadDxfFile = async (file: File, unitOverride: UnitOverride = params.unitOverride) => {
@@ -148,7 +403,13 @@ export function App() {
       setErrorMsg(null);
       const text = await file.text();
       const parsed = parseDxfString(text, file.name, unitOverride);
-      setRawDxf({ text, name: file.name });
+      const nextRaw = { text, name: file.name };
+      pushHistory({
+        params: currentSnapRef.current.params,
+        sampleId: 'custom',
+        rawDxf: nextRaw,
+      });
+      setRawDxf(nextRaw);
       setCustomPart(parsed);
       setSampleId('custom');
     } catch (err) {
@@ -157,7 +418,14 @@ export function App() {
   };
 
   const handleUnitChange = (u: UnitOverride) => {
-    updateParam('unitOverride', u);
+    const curr = currentSnapRef.current;
+    const nextParams: PocketParams = { ...curr.params, unitOverride: u };
+    pushHistory({
+      params: nextParams,
+      sampleId: curr.sampleId,
+      rawDxf: curr.rawDxf,
+    });
+    setParams(nextParams);
     if (rawDxf) {
       try {
         setErrorMsg(null);
@@ -171,6 +439,11 @@ export function App() {
   const handleSampleChange = (id: string) => {
     if (id === 'custom') return;
     setErrorMsg(null);
+    pushHistory({
+      params: currentSnapRef.current.params,
+      sampleId: id,
+      rawDxf: null,
+    });
     setCustomPart(null);
     setRawDxf(null);
     setSampleId(id);
@@ -266,6 +539,24 @@ export function App() {
         </div>
 
         <div className="topbar-center">
+          <button
+            className="btn btn-icon"
+            onClick={handleUndo}
+            disabled={!historyMeta.canUndo}
+            title="Anulează (Ctrl+Z)"
+            aria-label="Anulează"
+          >
+            <Undo2 size={15} strokeWidth={1.6} />
+          </button>
+          <button
+            className="btn btn-icon"
+            onClick={handleRedo}
+            disabled={!historyMeta.canRedo}
+            title="Refă (Ctrl+Shift+Z)"
+            aria-label="Refă"
+          >
+            <Redo2 size={15} strokeWidth={1.6} />
+          </button>
           <div className="seg-group" role="tablist" aria-label="Mod vizualizare">
             <button
               className={`seg-btn ${viewMode === '2d' ? 'active' : ''}`}
@@ -317,7 +608,7 @@ export function App() {
               <span>Model pocket</span>
               <button
                 className="reset-link"
-                onClick={() => setParams(DEFAULT_PARAMS)}
+                onClick={handleResetAllParams}
                 title="Resetează toți parametrii"
               >
                 <RotateCcw size={12} strokeWidth={1.6} />
