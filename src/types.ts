@@ -51,6 +51,14 @@ export const MATERIAL_PRESETS: MaterialPreset[] = [
     roughness: 0.32,
   },
   {
+    id: 'alu6082',
+    name: 'Aluminiu 6082',
+    densityGcm3: 2.7,
+    colorHex: '#c4cdd6',
+    metalness: 0.82,
+    roughness: 0.28,
+  },
+  {
     id: 'polycarb',
     name: 'Policarbonat',
     densityGcm3: 1.2,
