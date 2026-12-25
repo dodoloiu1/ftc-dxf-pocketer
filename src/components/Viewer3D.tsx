@@ -140,6 +140,15 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
     ctx.controls.update();
   };
 
+  const setTopView = () => {
+    const ctx = sceneRef.current;
+    if (!ctx) return;
+    const maxDim = Math.max(part.bbox.width, part.bbox.height, 40);
+    ctx.camera.position.set(0, maxDim * 1.45, 0.01);
+    ctx.controls.target.set(0, params.thickness * 0.5, 0);
+    ctx.controls.update();
+  };
+
   // Refit camera when a different part loads or global Reset viewport is clicked
   const lastPartRef = useRef<ParsedPart | null>(null);
   useEffect(() => {
@@ -249,6 +258,13 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
           >
             <Box size={12} strokeWidth={1.6} />
             <span>Wireframe</span>
+          </button>
+          <button
+            className="vp-btn"
+            onClick={setTopView}
+            title="Vedere de sus (Top view)"
+          >
+            <span>Top</span>
           </button>
           <button className="vp-btn" onClick={resetCamera} title="Resetează camera 3D">
             <Maximize2 size={12} strokeWidth={1.6} />

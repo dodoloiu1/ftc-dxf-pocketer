@@ -36,7 +36,7 @@ function makePocketKey(outer: Loop): string {
 }
 
 const SCALE = 1000; // 1 micron precision
-const ARC_TOLERANCE = 0.08 * SCALE; // smooth CNC fillet arcs
+const ARC_TOLERANCE = 0.025 * SCALE; // silky-smooth CNC fillet arcs
 
 type CPath = ClipperLib.IntPoint[];
 type CPaths = CPath[];
@@ -441,8 +441,10 @@ function generatePatternCells(
 
 /**
  * Round internal corners of pocket ExPolygons using morphological open (inset + outset).
- * Any razor-thin sliver narrower than 2 * radiusMm collapses during inset and is
- * intentionally DROPPED rather than left un-filleted (a CNC bit cannot cut it cleanly).
+ * - Any razor-thin sliver narrower than 2 * radiusMm collapses during inset and is dropped.
+ * - If a pocket pinches off into a main body + a tiny corner "lollipop" lobe near a hole,
+ *   we drop the tiny detached sub-lobe BEFORE outsetting so it never reconnects into a
+ *   fragile keyhole/pinch-neck!
  */
 function applyCornerFilletEx(
   exPolys: ClipperLib.ExPolygons,
@@ -452,6 +454,7 @@ function applyCornerFilletEx(
   if (radiusMm < 0.08) {
     return ClipperLib.JS.ExPolygonsToPaths(exPolys);
   }
+  const minSubLobeMm2 = Math.max(3.5, radiusMm * radiusMm * 0.9);
   const out: CPaths = [];
   for (const ex of exPolys) {
     const groupPaths: CPaths = [ex.outer, ...ex.holes];
@@ -460,7 +463,26 @@ function applyCornerFilletEx(
       // Un-machinable sliver narrower than 2*filletRadius — drop it cleanly!
       continue;
     }
-    const outset = offsetPaths(inset, radiusMm, ClipperLib.JoinType.jtRound);
+
+    // Separate surviving positive outer lobes from inner island holes
+    const positiveLobes = inset.filter((p) => ClipperLib.Clipper.Area(p) > 0);
+    const negativeHoles = inset.filter((p) => ClipperLib.Clipper.Area(p) < 0);
+    if (positiveLobes.length === 0) continue;
+
+    // Filter out tiny pinched-off "lollipop" lobes before outsetting so they can't kiss back
+    let keptLobes = positiveLobes;
+    if (positiveLobes.length > 1) {
+      const areas = positiveLobes.map((p) => ClipperLib.Clipper.Area(p) / (SCALE * SCALE));
+      const maxA = Math.max(...areas);
+      keptLobes = positiveLobes.filter(
+        (_, i) => areas[i] >= minSubLobeMm2 && areas[i] >= maxA * 0.25
+      );
+      if (keptLobes.length === 0) {
+        keptLobes = [positiveLobes[areas.indexOf(maxA)]];
+      }
+    }
+
+    const outset = offsetPaths([...keptLobes, ...negativeHoles], radiusMm, ClipperLib.JoinType.jtRound);
     if (outset.length > 0) {
       out.push(...outset);
     }
