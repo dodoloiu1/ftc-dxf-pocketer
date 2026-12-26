@@ -7,6 +7,7 @@ import {
   type ManualRib,
   type ParsedPart,
   type PartRegion,
+  type PocketEdit,
   type PocketParams,
   type PocketPolygon,
   type PocketResult,
@@ -20,6 +21,40 @@ export interface PocketExtras {
   excludedIds?: string[];
   ribs?: ManualRib[];
   denseZones?: DenseZone[];
+  pocketEdits?: PocketEdit[];
+}
+
+function denseZoneToCPath(dz: DenseZone): CPath | null {
+  if (Array.isArray(dz.points) && dz.points.length >= 3) {
+    return toCPath(ensureCCW(dz.points));
+  }
+  if (
+    dz.x1 !== undefined &&
+    dz.y1 !== undefined &&
+    dz.x2 !== undefined &&
+    dz.y2 !== undefined
+  ) {
+    if (Math.abs(dz.x2 - dz.x1) < 3 || Math.abs(dz.y2 - dz.y1) < 3) return null;
+    return boxToCPath({ x1: dz.x1, y1: dz.y1, x2: dz.x2, y2: dz.y2 });
+  }
+  return null;
+}
+
+function getDensePct(dz: DenseZone): number {
+  if (typeof dz.densityPct === 'number' && Number.isFinite(dz.densityPct)) {
+    return Math.max(10, Math.min(250, dz.densityPct));
+  }
+  if (typeof dz.factor === 'number' && Number.isFinite(dz.factor)) {
+    return Math.max(10, Math.min(250, Math.round((dz.factor - 1) * 100)));
+  }
+  return 60;
+}
+
+function transformLoop(loop: Loop, cx: number, cy: number, scale: number, dx: number, dy: number): Loop {
+  return loop.map((p) => ({
+    x: cx + (p.x - cx) * scale + dx,
+    y: cy + (p.y - cy) * scale + dy,
+  }));
 }
 
 function buildRibPaths(ribs: ManualRib[]): CPaths {
@@ -566,9 +601,16 @@ export function computePockets(
   const keepouts = extras.keepouts ?? [];
   const excludedSet = new Set(extras.excludedIds ?? []);
   const manualRibs = extras.ribs ?? [];
-  const denseZones = (extras.denseZones ?? []).filter(
-    (d) => Math.abs(d.x2 - d.x1) > 4 && Math.abs(d.y2 - d.y1) > 4
-  );
+  const rawDenseZones = extras.denseZones ?? [];
+  const validDenseZones = rawDenseZones
+    .map((d) => ({ zone: d, path: denseZoneToCPath(d), pct: getDensePct(d) }))
+    .filter((item): item is { zone: DenseZone; path: CPath; pct: number } => item.path !== null);
+  const pocketEditMap = new Map<string, PocketEdit>();
+  for (const pe of extras.pocketEdits ?? []) {
+    if (pe && typeof pe.id === 'string') {
+      pocketEditMap.set(pe.id, pe);
+    }
+  }
 
   if (params.mode === 'blind' && params.pocketDepth >= thickness) {
     warnings.push(
@@ -665,43 +707,59 @@ export function computePockets(
     return booleanExPolygons(safeRegion, patternCells, ClipperLib.ClipType.ctIntersection);
   };
 
-  // Generate raw pockets (splitting normal vs high-density reinforced zones if present)
+  // Generate raw pockets (splitting normal vs graded high-density reinforced zones)
   let rawPocketEx: ClipperLib.ExPolygons = [];
-  if (denseZones.length === 0) {
+  if (validDenseZones.length === 0) {
     rawPocketEx = clipWithPattern(allSafePaths, params);
   } else {
-    const denseRaw = denseZones.map(boxToCPath);
-    const denseUnion = booleanPaths(denseRaw, [], ClipperLib.ClipType.ctUnion);
+    // Group overlapping zones by densityPct (highest density takes precedence on overlap)
+    const buckets = new Map<number, CPaths>();
+    for (const item of validDenseZones) {
+      const bucketKey = Math.round(item.pct / 10) * 10;
+      const arr = buckets.get(bucketKey) ?? [];
+      arr.push(item.path);
+      buckets.set(bucketKey, arr);
+    }
+    const sortedPctLevels = Array.from(buckets.keys()).sort((a, b) => b - a);
     const collarHalf = Math.max(1.2, params.ribWidth * 0.35);
-    const denseOuter = offsetPaths(denseUnion, collarHalf, ClipperLib.JoinType.jtRound);
-    const denseInner = offsetPaths(denseUnion, -collarHalf, ClipperLib.JoinType.jtRound);
 
-    const normalSafe = booleanPaths(allSafePaths, denseOuter, ClipperLib.ClipType.ctDifference);
-    const denseSafe = booleanPaths(allSafePaths, denseInner, ClipperLib.ClipType.ctIntersection);
+    let claimedOuter: CPaths = [];
+    const combined: ClipperLib.ExPolygons = [];
 
-    const avgFactor =
-      denseZones.reduce((acc, d) => acc + Math.max(1.2, d.factor || 1.6), 0) /
-      denseZones.length;
-    const denseParams: PocketParams = {
-      ...params,
-      // If base pattern is hollow 'offset', reinforce with a sturdy isogrid inside dense zone
-      pattern: params.pattern === 'offset' ? 'isogrid' : params.pattern,
-      ribWidth: Math.min(18, Math.max(2.0, params.ribWidth * avgFactor)),
-      cellSize: Math.max(14, params.cellSize / Math.sqrt(avgFactor)),
-    };
+    for (const pct of sortedPctLevels) {
+      const union = booleanPaths(buckets.get(pct)!, [], ClipperLib.ClipType.ctUnion);
+      const outer = offsetPaths(union, collarHalf, ClipperLib.JoinType.jtRound);
+      const inner = offsetPaths(union, -collarHalf, ClipperLib.JoinType.jtRound);
+      let zoneSafe = booleanPaths(allSafePaths, inner, ClipperLib.ClipType.ctIntersection);
+      if (claimedOuter.length > 0) {
+        zoneSafe = booleanPaths(zoneSafe, claimedOuter, ClipperLib.ClipType.ctDifference);
+      }
 
-    const normalEx = clipWithPattern(normalSafe, params);
-    const denseEx = clipWithPattern(denseSafe, denseParams);
-    rawPocketEx = [...normalEx, ...denseEx];
+      const factor = 1 + pct / 100;
+      const denseParams: PocketParams = {
+        ...params,
+        pattern: params.pattern === 'offset' ? 'isogrid' : params.pattern,
+        ribWidth: Math.min(20, Math.max(2.0, params.ribWidth * factor)),
+        cellSize: Math.max(12, params.cellSize / Math.sqrt(factor)),
+      };
+      combined.push(...clipWithPattern(zoneSafe, denseParams));
+      claimedOuter =
+        claimedOuter.length === 0
+          ? outer
+          : booleanPaths(claimedOuter, outer, ClipperLib.ClipType.ctUnion);
+    }
+
+    const normalSafe = booleanPaths(allSafePaths, claimedOuter, ClipperLib.ClipType.ctDifference);
+    combined.push(...clipWithPattern(normalSafe, params));
+    rawPocketEx = combined;
   }
 
   // Apply CNC corner fillet rounding and rebuild clean ExPolygons
   const filletedPaths = applyCornerFilletEx(rawPocketEx, filletR);
   const filletedEx = pathsToExPolygons(filletedPaths);
 
-  const finalPockets: PocketPolygon[] = [];
+  const basePockets: PocketPolygon[] = [];
   const excludedPockets: PocketPolygon[] = [];
-  const acceptedPocketPaths: CPaths = [];
   let droppedSlivers = 0;
 
   // Drop slender needle slivers whose hydraulic width (2*area/perim) is too narrow for clean CNC milling
@@ -731,10 +789,110 @@ export function computePockets(
       excludedPockets.push(poly);
       continue;
     }
+    basePockets.push(poly);
+  }
 
-    finalPockets.push(poly);
-    acceptedPocketPaths.push(toCPath(outer));
-    for (const isl of islands) {
+  // Apply per-pocket Scale / Move edits (with optional neighbor push/carve!)
+  let finalPockets: PocketPolygon[] = basePockets;
+  if (pocketEditMap.size > 0) {
+    const neighborHalos: Array<{ ownerId: string; paths: CPaths }> = [];
+    const transformedMap = new Map<string, PocketPolygon>();
+
+    for (const pk of basePockets) {
+      const edit = pocketEditMap.get(pk.id);
+      if (!edit) continue;
+      const sc = Math.max(0.3, Math.min(1.3, edit.scale));
+      const dx = edit.dx || 0;
+      const dy = edit.dy || 0;
+      if (Math.abs(sc - 1) < 1e-3 && Math.abs(dx) < 1e-3 && Math.abs(dy) < 1e-3) continue;
+
+      const cent = loopCentroid(pk.outer);
+      const tOuter = toCPath(ensureCCW(transformLoop(pk.outer, cent.x, cent.y, sc, dx, dy)));
+      const tIslands = pk.islands.map((isl) =>
+        toCPath(ensureCW(transformLoop(isl, cent.x, cent.y, sc, dx, dy)))
+      );
+      const clippedEx = booleanExPolygons(
+        [tOuter, ...tIslands],
+        allSafePaths,
+        ClipperLib.ClipType.ctIntersection
+      );
+      if (clippedEx.length === 0) continue;
+
+      // Pick the largest surviving clipped piece for this pocket id
+      let best = clippedEx[0];
+      let bestA = exPolygonAreaMm2(best);
+      for (let i = 1; i < clippedEx.length; i++) {
+        const a = exPolygonAreaMm2(clippedEx[i]);
+        if (a > bestA) {
+          bestA = a;
+          best = clippedEx[i];
+        }
+      }
+      const cleanOut = cleanLoop(best.outer, true);
+      if (!cleanOut || bestA < 4) continue;
+      const cleanIsl = best.holes
+        .map((h) => cleanLoop(h, false))
+        .filter((l): l is Loop => l !== null && absArea(l) > 0.5);
+
+      transformedMap.set(pk.id, {
+        id: pk.id,
+        areaMm2: bestA,
+        outer: cleanOut,
+        islands: cleanIsl,
+      });
+
+      if (edit.affectNeighbors) {
+        const halo = offsetPaths(
+          [toCPath(cleanOut)],
+          Math.max(1.5, params.ribWidth),
+          ClipperLib.JoinType.jtRound
+        );
+        if (halo.length > 0) {
+          neighborHalos.push({ ownerId: pk.id, paths: halo });
+        }
+      }
+    }
+
+    const nextList: PocketPolygon[] = [];
+    for (const pk of basePockets) {
+      const candidate = transformedMap.get(pk.id) ?? pk;
+      const applicableHalos = neighborHalos
+        .filter((h) => h.ownerId !== pk.id)
+        .flatMap((h) => h.paths);
+
+      if (applicableHalos.length === 0) {
+        nextList.push(candidate);
+        continue;
+      }
+
+      const rawCarved = booleanExPolygons(
+        [toCPath(candidate.outer), ...candidate.islands.map(toCPath)],
+        applicableHalos,
+        ClipperLib.ClipType.ctDifference
+      );
+      if (rawCarved.length === 0) continue;
+
+      const carvedFilleted = pathsToExPolygons(applyCornerFilletEx(rawCarved, filletR));
+      for (const cf of carvedFilleted) {
+        const a = exPolygonAreaMm2(cf);
+        if (a < Math.max(8, minArea * 0.5)) continue;
+        const cOut = cleanLoop(cf.outer, true);
+        if (!cOut) continue;
+        const cPerim = loopPerimeter(cOut);
+        if (cPerim > 1 && (2 * a) / cPerim < minHydraulicWidth * 0.85) continue;
+        const cIsl = cf.holes
+          .map((h) => cleanLoop(h, false))
+          .filter((l): l is Loop => l !== null && absArea(l) > 0.5);
+        nextList.push({ id: pk.id, areaMm2: a, outer: cOut, islands: cIsl });
+      }
+    }
+    finalPockets = nextList;
+  }
+
+  const acceptedPocketPaths: CPaths = [];
+  for (const pk of finalPockets) {
+    acceptedPocketPaths.push(toCPath(pk.outer));
+    for (const isl of pk.islands) {
       acceptedPocketPaths.push(toCPath(isl));
     }
   }

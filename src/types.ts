@@ -241,16 +241,30 @@ export interface ManualRib {
   width: number; // mm
 }
 
+export type DenseShape = 'rect' | 'circle' | 'lasso';
+
 export interface DenseZone {
   id: string;
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  factor: number; // e.g. 1.6 = thicker ribs & tighter cells
+  shape: DenseShape;
+  points: Pt[]; // closed polygon in world mm (works uniformly for rect, circle, and lasso!)
+  densityPct: number; // +10 .. +250 (% denser: thicker ribs & smaller cells)
+  // Legacy optional fields kept for migrating existing localStorage v2 tabs
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+  factor?: number;
 }
 
-export type CanvasTool = 'pan' | 'exclude' | 'keepout' | 'rib' | 'dense';
+export interface PocketEdit {
+  id: string;
+  scale: number; // 0.3 .. 1.3 (1 = original)
+  dx: number; // mm
+  dy: number; // mm
+  affectNeighbors: boolean;
+}
+
+export type CanvasTool = 'pan' | 'select' | 'exclude' | 'keepout' | 'rib' | 'dense';
 
 export interface PocketStats {
   originalAreaMm2: number;

@@ -35,6 +35,7 @@ import {
   type ManualRib,
   type ParsedPart,
   type PatternType,
+  type PocketEdit,
   type PocketParams,
   type UnitOverride,
 } from './types';
@@ -70,6 +71,7 @@ interface WorkspaceTab {
   excludedIds: string[];
   ribs: ManualRib[];
   denseZones: DenseZone[];
+  pocketEdits: PocketEdit[];
 }
 
 interface WorkspaceSnapshot {
@@ -141,6 +143,7 @@ function makeSampleTab(sampleId: string, params: PocketParams = DEFAULT_PARAMS):
     excludedIds: [],
     ribs: [],
     denseZones: [],
+    pocketEdits: [],
   };
 }
 
@@ -154,6 +157,7 @@ function cloneSnapshot(s: WorkspaceSnapshot): WorkspaceSnapshot {
       excludedIds: [...t.excludedIds],
       ribs: t.ribs.map((r) => ({ ...r })),
       denseZones: t.denseZones.map((d) => ({ ...d })),
+      pocketEdits: t.pocketEdits.map((pe) => ({ ...pe })),
     })),
   };
 }
@@ -191,6 +195,7 @@ function loadPersistedState(): {
         const excludedIds = Array.isArray(t.excludedIds) ? t.excludedIds : [];
         const ribs = Array.isArray(t.ribs) ? t.ribs : [];
         const denseZones = Array.isArray(t.denseZones) ? t.denseZones : [];
+        const pocketEdits = Array.isArray(t.pocketEdits) ? t.pocketEdits : [];
         if (t.rawDxf && typeof t.rawDxf.text === 'string' && typeof t.rawDxf.name === 'string') {
           validTabs.push({
             id: t.id,
@@ -202,6 +207,7 @@ function loadPersistedState(): {
             excludedIds,
             ribs,
             denseZones,
+            pocketEdits,
           });
         } else {
           const sp = SAMPLE_PARTS.find((s) => s.id === t.sampleId) ?? SAMPLE_PARTS[0];
@@ -215,6 +221,7 @@ function loadPersistedState(): {
             excludedIds,
             ribs,
             denseZones,
+            pocketEdits,
           });
         }
       }
@@ -493,6 +500,7 @@ export function App() {
       if (isTextInput || tourOpen) return;
       const k = e.key.toLowerCase();
       if (k === 'v') setCanvasTool('pan');
+      else if (k === 's') setCanvasTool('select');
       else if (k === 'x') setCanvasTool('exclude');
       else if (k === 'k') setCanvasTool('keepout');
       else if (k === 'r') setCanvasTool('rib');
@@ -568,8 +576,17 @@ export function App() {
         excludedIds: activeTab.excludedIds,
         ribs: activeTab.ribs,
         denseZones: activeTab.denseZones,
+        pocketEdits: activeTab.pocketEdits,
       }),
-    [activePart, params, activeTab.keepouts, activeTab.excludedIds, activeTab.ribs, activeTab.denseZones]
+    [
+      activePart,
+      params,
+      activeTab.keepouts,
+      activeTab.excludedIds,
+      activeTab.ribs,
+      activeTab.denseZones,
+      activeTab.pocketEdits,
+    ]
   );
 
   const allWarnings = useMemo(() => {
@@ -723,13 +740,44 @@ export function App() {
     });
   };
 
+  const handleUpsertPocketEdit = (edit: PocketEdit, coalesce = true) => {
+    const curr = currentSnapRef.current;
+    commitSnapshot(
+      {
+        activeTabId: curr.activeTabId,
+        tabs: curr.tabs.map((t) => {
+          if (t.id !== curr.activeTabId) return t;
+          const idx = t.pocketEdits.findIndex((p) => p.id === edit.id);
+          const nextEdits =
+            idx >= 0
+              ? t.pocketEdits.map((p, i) => (i === idx ? edit : p))
+              : [...t.pocketEdits, edit];
+          return { ...t, pocketEdits: nextEdits };
+        }),
+      },
+      coalesce ? `pedit:${edit.id}` : undefined
+    );
+  };
+
+  const handleResetPocketEdit = (id: string) => {
+    const curr = currentSnapRef.current;
+    commitSnapshot({
+      activeTabId: curr.activeTabId,
+      tabs: curr.tabs.map((t) =>
+        t.id === curr.activeTabId
+          ? { ...t, pocketEdits: t.pocketEdits.filter((p) => p.id !== id) }
+          : t
+      ),
+    });
+  };
+
   const handleClearManualEdits = () => {
     const curr = currentSnapRef.current;
     commitSnapshot({
       activeTabId: curr.activeTabId,
       tabs: curr.tabs.map((t) =>
         t.id === curr.activeTabId
-          ? { ...t, keepouts: [], excludedIds: [], ribs: [], denseZones: [] }
+          ? { ...t, keepouts: [], excludedIds: [], ribs: [], denseZones: [], pocketEdits: [] }
           : t
       ),
     });
@@ -771,6 +819,7 @@ export function App() {
           excludedIds: [],
           ribs: [],
           denseZones: [],
+          pocketEdits: [],
         });
       } catch (err) {
         errors.push(
@@ -845,6 +894,7 @@ export function App() {
         excludedIds: t.excludedIds,
         ribs: t.ribs,
         denseZones: t.denseZones,
+        pocketEdits: t.pocketEdits,
       });
       const dxf = buildPocketedDXF(part, res);
       window.setTimeout(() => {
@@ -862,6 +912,7 @@ export function App() {
           excludedIds: t.excludedIds,
           ribs: t.ribs,
           denseZones: t.denseZones,
+          pocketEdits: t.pocketEdits,
         });
         const stl = buildPocketedSTL(part, res, t.params);
         window.setTimeout(() => {
@@ -940,7 +991,8 @@ export function App() {
     activeTab.keepouts.length > 0 ||
     activeTab.excludedIds.length > 0 ||
     activeTab.ribs.length > 0 ||
-    activeTab.denseZones.length > 0;
+    activeTab.denseZones.length > 0 ||
+    activeTab.pocketEdits.length > 0;
 
   if (isMobile) {
     const copyUrl = async () => {
@@ -1685,9 +1737,12 @@ export function App() {
                 keepouts={activeTab.keepouts}
                 ribs={activeTab.ribs}
                 denseZones={activeTab.denseZones}
+                pocketEdits={activeTab.pocketEdits}
                 onAddKeepout={handleAddKeepout}
                 onAddRib={handleAddRib}
                 onAddDenseZone={handleAddDenseZone}
+                onUpsertPocketEdit={handleUpsertPocketEdit}
+                onResetPocketEdit={handleResetPocketEdit}
                 onRemoveRib={handleRemoveRib}
                 onRemoveKeepout={handleRemoveKeepout}
                 onRemoveDenseZone={handleRemoveDenseZone}

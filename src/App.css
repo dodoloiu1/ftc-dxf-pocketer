@@ -1100,6 +1100,43 @@ body.resizing-col * {
   font-weight: 500;
 }
 
+/* ── Contextual 2D Tool Sub-bar (shown only for Select / Densitate) ── */
+.vp-subbar {
+  height: 30px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.vp-subbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vp-subbar-slider {
+  width: 78px;
+  height: 3px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.vp-subbar-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  font-weight: 600;
+  min-width: 38px;
+}
+
 /* ── Guided Spotlight Tutorial ── */
 .tour-layer {
   position: fixed;

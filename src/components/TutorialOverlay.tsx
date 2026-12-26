@@ -30,7 +30,7 @@ const TOUR_STEPS: TourStep[] = [
   {
     target: '[data-tour="canvas2d"]',
     title: 'Editare directă în 2D',
-    body: 'Elimină pocket-uri (X), desenează zone Keep solid (K), trage nervuri manuale cu snap pe găuri (R) sau adaugă zone cu Densitate mai mare (D).',
+    body: 'Selectează (S) un pocket pentru scară/mutare (Independent sau Afectează vecinii), elimină (X), adaugă Keep solid (K), nervuri ancorate cu snap inclusiv pe intersecții (R) sau zone de Densitate (+%) cu Pătrat, Cerc (Brush) și Lasso (D).',
     placement: 'left',
   },
   {
