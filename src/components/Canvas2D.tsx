@@ -63,7 +63,79 @@ interface ViewState {
   ty: number;
 }
 
-type SnapKind = 'hole' | 'corner' | 'pocket-center' | 'pocket-vertex' | 'mid' | 'edge' | 'intersect';
+type SnapKind = 'hole' | 'corner' | 'pocket-edge-mid' | 'pocket-vertex' | 'mid' | 'edge' | 'intersect';
+
+/**
+ * Merge consecutive nearly-collinear segments of a closed pocket loop into clean
+ * straight wall runs, skipping rounded fillet arcs. Handles wrap-around at index 0.
+ */
+function extractStraightEdgeRuns(
+  loop: Loop,
+  minRunLenMm = 6,
+  maxAngleDeg = 5
+): Array<{ a: Pt; b: Pt; len: number; mid: Pt }> {
+  const n = loop.length;
+  if (n < 3) return [];
+  const cosTol = Math.cos((maxAngleDeg * Math.PI) / 180);
+
+  // Build unit direction for each edge; ignore degenerate zero-length edges
+  const segs: Array<{ a: Pt; b: Pt; dx: number; dy: number; len: number }> = [];
+  for (let i = 0; i < n; i++) {
+    const a = loop[i];
+    const b = loop[(i + 1) % n];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len < 0.05) continue;
+    segs.push({ a, b, dx: (b.x - a.x) / len, dy: (b.y - a.y) / len, len });
+  }
+  if (segs.length === 0) return [];
+
+  const rawRuns: Array<{ a: Pt; b: Pt; dx: number; dy: number; len: number }> = [];
+  for (const s of segs) {
+    const prev = rawRuns[rawRuns.length - 1];
+    if (prev && prev.dx * s.dx + prev.dy * s.dy >= cosTol) {
+      prev.b = s.b;
+      prev.len += s.len;
+      const dx = prev.b.x - prev.a.x;
+      const dy = prev.b.y - prev.a.y;
+      const dl = Math.hypot(dx, dy) || 1;
+      prev.dx = dx / dl;
+      prev.dy = dy / dl;
+    } else {
+      rawRuns.push({ ...s });
+    }
+  }
+
+  // Wrap-around merge if last run continues straight into first run
+  if (rawRuns.length > 1) {
+    const first = rawRuns[0];
+    const last = rawRuns[rawRuns.length - 1];
+    if (last.dx * first.dx + last.dy * first.dy >= cosTol) {
+      first.a = last.a;
+      first.len += last.len;
+      const dx = first.b.x - first.a.x;
+      const dy = first.b.y - first.a.y;
+      const dl = Math.hypot(dx, dy) || 1;
+      first.dx = dx / dl;
+      first.dy = dy / dl;
+      rawRuns.pop();
+    }
+  }
+
+  const out: Array<{ a: Pt; b: Pt; len: number; mid: Pt }> = [];
+  for (const r of rawRuns) {
+    if (r.len < minRunLenMm) continue;
+    // Skip very short segments that come from coarse arc facets (check straight-line span vs cumulative length)
+    const span = Math.hypot(r.b.x - r.a.x, r.b.y - r.a.y);
+    if (span < minRunLenMm || span / r.len < 0.96) continue;
+    out.push({
+      a: r.a,
+      b: r.b,
+      len: span,
+      mid: { x: (r.a.x + r.b.x) * 0.5, y: (r.a.y + r.b.y) * 0.5 },
+    });
+  }
+  return out;
+}
 
 function segmentIntersect(
   a1: Pt,
@@ -440,21 +512,31 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       });
     }
     for (const pk of result.pockets) {
-      list.push({ pt: loopCentroid(pk.outer), kind: 'pocket-center', label: 'Centru pocket' });
+      // Extract true straight pocket edges (ignoring rounded fillet arcs)
+      const straightRuns = extractStraightEdgeRuns(pk.outer, 6, 5);
+      for (const run of straightRuns) {
+        list.push({
+          pt: run.mid,
+          kind: 'pocket-edge-mid',
+          label: 'Mijloc margine pocket',
+        });
+      }
+      for (const isl of pk.islands) {
+        for (const run of extractStraightEdgeRuns(isl, 6, 5)) {
+          list.push({
+            pt: run.mid,
+            kind: 'pocket-edge-mid',
+            label: 'Mijloc margine insulă',
+          });
+        }
+      }
       // Sample prominent vertices of pocket
       const step = Math.max(1, Math.floor(pk.outer.length / 8));
       for (let i = 0; i < pk.outer.length; i += step) {
         list.push({ pt: pk.outer[i], kind: 'pocket-vertex', label: 'Vârf pocket' });
       }
       // Virtual sharp-corner intersections of straight pocket walls (where truss edges meet past fillets!)
-      const longSegs: Array<{ a: Pt; b: Pt }> = [];
-      for (let i = 0; i < pk.outer.length; i++) {
-        const a = pk.outer[i];
-        const b = pk.outer[(i + 1) % pk.outer.length];
-        if (Math.hypot(b.x - a.x, b.y - a.y) >= 8) {
-          longSegs.push({ a, b });
-        }
-      }
+      const longSegs = straightRuns.filter((r) => r.len >= 8);
       for (let i = 0; i < longSegs.length; i++) {
         for (let j = i + 1; j < longSegs.length; j++) {
           const hit = lineLineIntersectBounded(
@@ -502,9 +584,9 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       let best: SnapHit | null = null;
       let bestD = pointTol;
 
-      // Priority pass 1: exact structural points (holes, corners, intersect, pocket centers, mids)
-      // Give pocket-vertex a lower priority so it never steals a snap from pocket-center/hole/corner
-      const primaryKinds = new Set<SnapKind>(['hole', 'corner', 'intersect', 'pocket-center', 'mid']);
+      // Priority pass 1: exact structural points (holes, corners, intersect, pocket edge mids, mids)
+      // Give pocket-vertex a lower priority so it never steals a snap from structural midpoints/corners
+      const primaryKinds = new Set<SnapKind>(['hole', 'corner', 'intersect', 'pocket-edge-mid', 'mid']);
       for (const sp of snapPoints) {
         const d = Math.hypot(w.x - sp.pt.x, w.y - sp.pt.y);
         if (d >= pointTol) continue;
@@ -984,13 +1066,13 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       ctx.setLineDash([]);
     }
 
-    // Subtle target dots on pocket centers & holes while Rib tool is active
+    // Subtle target dots on pocket edge midpoints & hole centers while Rib tool is active
     if (tool === 'rib') {
       ctx.save();
-      const dotR = 2.4 / scale;
-      ctx.fillStyle = isDark ? 'rgba(52, 211, 153, 0.42)' : 'rgba(5, 150, 105, 0.45)';
+      const dotR = 2.6 / scale;
+      ctx.fillStyle = isDark ? 'rgba(52, 211, 153, 0.65)' : 'rgba(5, 150, 105, 0.68)';
       for (const sp of snapPoints) {
-        if (sp.kind !== 'pocket-center' && sp.kind !== 'hole') continue;
+        if (sp.kind !== 'pocket-edge-mid' && sp.kind !== 'hole') continue;
         ctx.beginPath();
         ctx.arc(sp.pt.x, sp.pt.y, dotR, 0, Math.PI * 2);
         ctx.fill();
@@ -1014,7 +1096,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         ctx.moveTo(snapHit.pt.x - s, snapHit.pt.y + s);
         ctx.lineTo(snapHit.pt.x + s, snapHit.pt.y - s);
         ctx.stroke();
-      } else if (snapHit.kind === 'mid' || snapHit.kind === 'pocket-center') {
+      } else if (snapHit.kind === 'mid' || snapHit.kind === 'pocket-edge-mid') {
         ctx.moveTo(snapHit.pt.x, snapHit.pt.y + s);
         ctx.lineTo(snapHit.pt.x + s, snapHit.pt.y);
         ctx.lineTo(snapHit.pt.x, snapHit.pt.y - s);
@@ -1624,7 +1706,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             title="Nervură manuală"
             shortcut="R"
             preview="rib"
-            body="Trage o nervură între două puncte ancorate (găuri, colțuri, centru pocket sau intersecții). Editezi grosimea după desenare din tab-ul Layers."
+            body="Trage o nervură între două puncte ancorate (mijlocul marginii unui pocket, găuri, colțuri sau intersecții). Editezi grosimea după desenare din tab-ul Layers."
           >
             <button
               className={`vp-btn ${tool === 'rib' ? 'active' : ''}`}
@@ -1707,7 +1789,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             <span className="vp-subbar-val">{ribDrawWidth.toFixed(1)} mm</span>
           </div>
           <span className="vp-subbar-hint">
-            Snap pe găuri, colțuri, centru pocket și intersecții · editează ulterior din <strong>Layers</strong>
+            Snap pe mijlocul marginilor pocket-urilor, găuri, colțuri și intersecții · editează ulterior din <strong>Layers</strong>
           </span>
         </div>
       )}
