@@ -30,7 +30,7 @@ const TOUR_STEPS: TourStep[] = [
   {
     target: '[data-tour="canvas2d"]',
     title: 'Editare directă în 2D',
-    body: 'Cu instrumentul „Elimină” (X) dai click pe orice pocket ca să-l păstrezi solid. Cu „Keep solid” (K) tragi un dreptunghi de protecție (ex. sub reductor).',
+    body: 'Elimină pocket-uri (X), desenează zone Keep solid (K), trage nervuri manuale cu snap pe găuri (R) sau adaugă zone cu Densitate mai mare (D).',
     placement: 'left',
   },
   {

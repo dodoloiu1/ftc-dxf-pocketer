@@ -1,8 +1,10 @@
 import ClipperLib from 'clipper-lib';
 import {
   MATERIAL_PRESETS,
+  type DenseZone,
   type KeepoutBox,
   type Loop,
+  type ManualRib,
   type ParsedPart,
   type PartRegion,
   type PocketParams,
@@ -16,6 +18,45 @@ import { absArea, computeBBox, ensureCCW, ensureCW, pointInPolygon } from './mat
 export interface PocketExtras {
   keepouts?: KeepoutBox[];
   excludedIds?: string[];
+  ribs?: ManualRib[];
+  denseZones?: DenseZone[];
+}
+
+function buildRibPaths(ribs: ManualRib[]): CPaths {
+  const out: CPaths = [];
+  for (const r of ribs) {
+    const len = Math.hypot(r.x2 - r.x1, r.y2 - r.y1);
+    if (len < 1.0) continue;
+    const halfW = Math.max(0.8, r.width) * 0.5;
+    const co = new ClipperLib.ClipperOffset(2.5, ARC_TOLERANCE);
+    co.AddPath(
+      [
+        { X: Math.round(r.x1 * SCALE), Y: Math.round(r.y1 * SCALE) },
+        { X: Math.round(r.x2 * SCALE), Y: Math.round(r.y2 * SCALE) },
+      ],
+      ClipperLib.JoinType.jtRound,
+      ClipperLib.EndType.etOpenRound
+    );
+    const sol: CPaths = [];
+    co.Execute(sol, halfW * SCALE);
+    out.push(...sol);
+  }
+  return out;
+}
+
+function boxToCPath(b: { x1: number; y1: number; x2: number; y2: number }): CPath {
+  const minX = Math.min(b.x1, b.x2);
+  const maxX = Math.max(b.x1, b.x2);
+  const minY = Math.min(b.y1, b.y2);
+  const maxY = Math.max(b.y1, b.y2);
+  return toCPath(
+    ensureCCW([
+      { x: minX, y: minY },
+      { x: maxX, y: minY },
+      { x: maxX, y: maxY },
+      { x: minX, y: maxY },
+    ])
+  );
 }
 
 function loopPerimeter(loop: Loop): number {
@@ -524,6 +565,10 @@ export function computePockets(
       : Math.max(0.1, Math.min(params.pocketDepth, thickness - 0.1));
   const keepouts = extras.keepouts ?? [];
   const excludedSet = new Set(extras.excludedIds ?? []);
+  const manualRibs = extras.ribs ?? [];
+  const denseZones = (extras.denseZones ?? []).filter(
+    (d) => Math.abs(d.x2 - d.x1) > 4 && Math.abs(d.y2 - d.y1) > 4
+  );
 
   if (params.mode === 'blind' && params.pocketDepth >= thickness) {
     warnings.push(
@@ -539,20 +584,9 @@ export function computePockets(
 
   const manualKeepoutPaths: CPaths = keepouts
     .filter((k) => Math.abs(k.x2 - k.x1) > 0.5 && Math.abs(k.y2 - k.y1) > 0.5)
-    .map((k) => {
-      const minX = Math.min(k.x1, k.x2);
-      const maxX = Math.max(k.x1, k.x2);
-      const minY = Math.min(k.y1, k.y2);
-      const maxY = Math.max(k.y1, k.y2);
-      return toCPath(
-        ensureCCW([
-          { x: minX, y: minY },
-          { x: maxX, y: minY },
-          { x: maxX, y: maxY },
-          { x: minX, y: maxY },
-        ])
-      );
-    });
+    .map(boxToCPath);
+
+  const manualRibPaths: CPaths = buildRibPaths(manualRibs);
 
   // Build original solid Clipper paths & safe zone Clipper paths
   const originalSolidPaths: CPaths = [];
@@ -584,7 +618,7 @@ export function computePockets(
         holeKeepouts.push(...expanded);
       }
     }
-    const combinedKeepouts = [...holeKeepouts, ...manualKeepoutPaths];
+    const combinedKeepouts = [...holeKeepouts, ...manualKeepoutPaths, ...manualRibPaths];
     if (combinedKeepouts.length > 0) {
       safe = booleanPaths(safe, combinedKeepouts, ClipperLib.ClipType.ctDifference);
     }
@@ -614,27 +648,51 @@ export function computePockets(
     );
   }
 
-  // Generate raw pockets as proper ExPolygons (with optional solid islands inside!)
-  let rawPocketEx: ClipperLib.ExPolygons = [];
-  if (params.pattern === 'offset') {
-    rawPocketEx = safeEx;
-  } else if (params.pattern === 'truss') {
-    const trussCells = generateAdaptiveTrussCells(part, params);
-    rawPocketEx = booleanExPolygons(
-      allSafePaths,
-      trussCells,
-      ClipperLib.ClipType.ctIntersection
-    );
-  } else {
+  // Helper to clip a given safe region against a pocket pattern
+  const clipWithPattern = (safeRegion: CPaths, p: PocketParams): ClipperLib.ExPolygons => {
+    if (safeRegion.length === 0) return [];
+    if (p.pattern === 'offset') {
+      return pathsToExPolygons(safeRegion);
+    }
+    if (p.pattern === 'truss') {
+      const trussCells = generateAdaptiveTrussCells(part, p);
+      return booleanExPolygons(safeRegion, trussCells, ClipperLib.ClipType.ctIntersection);
+    }
     const cx = (part.bbox.minX + part.bbox.maxX) * 0.5;
     const cy = (part.bbox.minY + part.bbox.maxY) * 0.5;
     const diag = Math.hypot(part.bbox.width, part.bbox.height);
-    const patternCells = generatePatternCells(cx, cy, diag, params);
-    rawPocketEx = booleanExPolygons(
-      allSafePaths,
-      patternCells,
-      ClipperLib.ClipType.ctIntersection
-    );
+    const patternCells = generatePatternCells(cx, cy, diag, p);
+    return booleanExPolygons(safeRegion, patternCells, ClipperLib.ClipType.ctIntersection);
+  };
+
+  // Generate raw pockets (splitting normal vs high-density reinforced zones if present)
+  let rawPocketEx: ClipperLib.ExPolygons = [];
+  if (denseZones.length === 0) {
+    rawPocketEx = clipWithPattern(allSafePaths, params);
+  } else {
+    const denseRaw = denseZones.map(boxToCPath);
+    const denseUnion = booleanPaths(denseRaw, [], ClipperLib.ClipType.ctUnion);
+    const collarHalf = Math.max(1.2, params.ribWidth * 0.35);
+    const denseOuter = offsetPaths(denseUnion, collarHalf, ClipperLib.JoinType.jtRound);
+    const denseInner = offsetPaths(denseUnion, -collarHalf, ClipperLib.JoinType.jtRound);
+
+    const normalSafe = booleanPaths(allSafePaths, denseOuter, ClipperLib.ClipType.ctDifference);
+    const denseSafe = booleanPaths(allSafePaths, denseInner, ClipperLib.ClipType.ctIntersection);
+
+    const avgFactor =
+      denseZones.reduce((acc, d) => acc + Math.max(1.2, d.factor || 1.6), 0) /
+      denseZones.length;
+    const denseParams: PocketParams = {
+      ...params,
+      // If base pattern is hollow 'offset', reinforce with a sturdy isogrid inside dense zone
+      pattern: params.pattern === 'offset' ? 'isogrid' : params.pattern,
+      ribWidth: Math.min(18, Math.max(2.0, params.ribWidth * avgFactor)),
+      cellSize: Math.max(14, params.cellSize / Math.sqrt(avgFactor)),
+    };
+
+    const normalEx = clipWithPattern(normalSafe, params);
+    const denseEx = clipWithPattern(denseSafe, denseParams);
+    rawPocketEx = [...normalEx, ...denseEx];
   }
 
   // Apply CNC corner fillet rounding and rebuild clean ExPolygons

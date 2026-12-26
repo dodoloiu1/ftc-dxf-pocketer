@@ -232,7 +232,25 @@ export interface KeepoutBox {
   y2: number;
 }
 
-export type CanvasTool = 'pan' | 'exclude' | 'keepout';
+export interface ManualRib {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  width: number; // mm
+}
+
+export interface DenseZone {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  factor: number; // e.g. 1.6 = thicker ribs & tighter cells
+}
+
+export type CanvasTool = 'pan' | 'exclude' | 'keepout' | 'rib' | 'dense';
 
 export interface PocketStats {
   originalAreaMm2: number;

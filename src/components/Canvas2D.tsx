@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Eraser,
   Grid,
@@ -6,17 +6,22 @@ import {
   Maximize2,
   Ruler,
   ShieldAlert,
+  Slash,
   SquarePlus,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import type {
   CanvasTool,
+  DenseZone,
   KeepoutBox,
   Loop,
+  ManualRib,
   ParsedPart,
   PocketParams,
   PocketPolygon,
   PocketResult,
+  Pt,
 } from '../types';
 import { pointInPolygon } from '../geometry/math';
 
@@ -29,7 +34,14 @@ interface Canvas2DProps {
   tool: CanvasTool;
   onToolChange: (t: CanvasTool) => void;
   keepouts: KeepoutBox[];
+  ribs: ManualRib[];
+  denseZones: DenseZone[];
   onAddKeepout: (box: Omit<KeepoutBox, 'id'>) => void;
+  onAddRib: (rib: Omit<ManualRib, 'id'>) => void;
+  onAddDenseZone: (zone: Omit<DenseZone, 'id'>) => void;
+  onRemoveRib: (id: string) => void;
+  onRemoveKeepout: (id: string) => void;
+  onRemoveDenseZone: (id: string) => void;
   onClearManualEdits: () => void;
   onToggleExcludePocket: (pocketId: string) => void;
   hasManualEdits: boolean;
@@ -69,6 +81,34 @@ function hitTestPocket(
   return null;
 }
 
+function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-6) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function pointInBox(px: number, py: number, b: { x1: number; y1: number; x2: number; y2: number }): boolean {
+  const minX = Math.min(b.x1, b.x2);
+  const maxX = Math.max(b.x1, b.x2);
+  const minY = Math.min(b.y1, b.y2);
+  const maxY = Math.max(b.y1, b.y2);
+  return px >= minX && px <= maxX && py >= minY && py <= maxY;
+}
+
+function loopCentroid(loop: Loop): Pt {
+  let sx = 0;
+  let sy = 0;
+  for (const p of loop) {
+    sx += p.x;
+    sy += p.y;
+  }
+  const n = Math.max(1, loop.length);
+  return { x: sx / n, y: sy / n };
+}
+
 export const Canvas2D: React.FC<Canvas2DProps> = ({
   part,
   result,
@@ -78,7 +118,14 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   tool,
   onToolChange,
   keepouts,
+  ribs,
+  denseZones,
   onAddKeepout,
+  onAddRib,
+  onAddDenseZone,
+  onRemoveRib,
+  onRemoveKeepout,
+  onRemoveDenseZone,
   onClearManualEdits,
   onToggleExcludePocket,
   hasManualEdits,
@@ -87,13 +134,20 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 800, h: 600 });
   const [view, setView] = useState<ViewState>({ scale: 3, tx: 100, ty: 400 });
-  const [cursorMm, setCursorMm] = useState<{ x: number; y: number } | null>(null);
+  const [cursorMm, setCursorMm] = useState<Pt | null>(null);
+  const [snapPt, setSnapPt] = useState<Pt | null>(null);
   const [hoveredPocket, setHoveredPocket] = useState<{
     id: string;
     areaMm2: number;
     excluded: boolean;
   } | null>(null);
   const [draftBox, setDraftBox] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+  const [draftRib, setDraftRib] = useState<{
     x1: number;
     y1: number;
     x2: number;
@@ -106,7 +160,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
 
   const dragRef = useRef<{
     active: boolean;
-    mode: 'pan' | 'keepout';
+    mode: 'pan' | 'keepout' | 'dense' | 'rib';
     x: number;
     y: number;
     tx: number;
@@ -123,6 +177,37 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     wx: 0,
     wy: 0,
   });
+
+  // Precompute magnetic snap targets (hole centers & outer corners) for manual rib drawing
+  const snapTargets = useMemo<Pt[]>(() => {
+    const pts: Pt[] = [];
+    for (const reg of part.regions) {
+      for (const h of reg.holes) {
+        pts.push(loopCentroid(h));
+      }
+      if (reg.outer.length <= 64) {
+        for (const p of reg.outer) pts.push(p);
+      }
+    }
+    return pts;
+  }, [part]);
+
+  const applySnap = useCallback(
+    (w: Pt): { pt: Pt; snapped: Pt | null } => {
+      const snapMm = Math.max(4, Math.min(10, 14 / view.scale));
+      let best: Pt | null = null;
+      let bestD = snapMm;
+      for (const s of snapTargets) {
+        const d = Math.hypot(w.x - s.x, w.y - s.y);
+        if (d < bestD) {
+          bestD = d;
+          best = s;
+        }
+      }
+      return best ? { pt: best, snapped: best } : { pt: w, snapped: null };
+    },
+    [snapTargets, view.scale]
+  );
 
   useEffect(() => {
     const el = containerRef.current;
@@ -172,7 +257,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   }, [resetSignal, fitView]);
 
   const screenToWorld = useCallback(
-    (mx: number, my: number) => ({
+    (mx: number, my: number): Pt => ({
       x: (mx - view.tx) / view.scale,
       y: (view.ty - my) / view.scale,
     }),
@@ -209,7 +294,12 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           exclStroke: 'rgba(248, 113, 113, 0.72)',
           exclFill: 'rgba(239, 68, 68, 0.14)',
           keepoutStroke: '#f59e0b',
-          keepoutFill: 'rgba(245, 158, 11, 0.18)',
+          keepoutFill: 'rgba(245, 158, 11, 0.16)',
+          denseStroke: '#38bdf8',
+          denseFill: 'rgba(56, 189, 248, 0.1)',
+          ribLine: 'rgba(249, 115, 22, 0.75)',
+          ribDraft: 'rgba(249, 115, 22, 0.48)',
+          snapRing: '#34d399',
           outer: '#faf8fa',
           hole: '#b4acb1',
           dimLine: 'rgba(255, 255, 255, 0.42)',
@@ -232,7 +322,12 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           exclStroke: 'rgba(185, 28, 28, 0.75)',
           exclFill: 'rgba(220, 38, 38, 0.12)',
           keepoutStroke: '#b45309',
-          keepoutFill: 'rgba(217, 119, 6, 0.16)',
+          keepoutFill: 'rgba(217, 119, 6, 0.14)',
+          denseStroke: '#0369a1',
+          denseFill: 'rgba(2, 132, 199, 0.09)',
+          ribLine: 'rgba(194, 65, 12, 0.85)',
+          ribDraft: 'rgba(194, 65, 12, 0.42)',
+          snapRing: '#059669',
           outer: '#140b0c',
           hole: '#594245',
           dimLine: 'rgba(46, 20, 22, 0.5)',
@@ -305,7 +400,17 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     ctx.fillStyle = colors.plate;
     ctx.fill('evenodd');
 
-    // 2. Safe Zone overlay
+    // 2. Dense reinforced zone background tint
+    for (const dz of denseZones) {
+      const x = Math.min(dz.x1, dz.x2);
+      const y = Math.min(dz.y1, dz.y2);
+      const w = Math.abs(dz.x2 - dz.x1);
+      const h = Math.abs(dz.y2 - dz.y1);
+      ctx.fillStyle = colors.denseFill;
+      ctx.fillRect(x, y, w, h);
+    }
+
+    // 3. Safe Zone overlay
     if (showSafeZone && result.safeZones.length > 0) {
       ctx.beginPath();
       for (const sz of result.safeZones) {
@@ -321,7 +426,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       ctx.setLineDash([]);
     }
 
-    // 3. Active pockets
+    // 4. Active pockets
     if (result.pockets.length > 0) {
       ctx.beginPath();
       for (const pk of result.pockets) {
@@ -337,7 +442,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       ctx.fill('evenodd');
     }
 
-    // 4. Hovered pocket highlight
+    // 5. Hovered pocket highlight
     if (hoveredPocket && !hoveredPocket.excluded) {
       const hp = result.pockets.find((p) => p.id === hoveredPocket.id);
       if (hp) {
@@ -352,7 +457,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       }
     }
 
-    // 5. Manually excluded pockets (shown dashed so user can click to restore)
+    // 6. Manually excluded pockets (dashed)
     if (result.excludedPockets.length > 0) {
       ctx.setLineDash([4 / scale, 3 / scale]);
       for (const ep of result.excludedPockets) {
@@ -362,14 +467,13 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         ctx.fillStyle = colors.exclFill;
         ctx.fill('evenodd');
         ctx.strokeStyle = colors.exclStroke;
-        ctx.lineWidth =
-          hoveredPocket?.id === ep.id ? 2.2 / scale : 1.2 / scale;
+        ctx.lineWidth = hoveredPocket?.id === ep.id ? 2.2 / scale : 1.2 / scale;
         ctx.stroke();
       }
       ctx.setLineDash([]);
     }
 
-    // 6. Manual Keepout Boxes
+    // 7. Manual Keepout Boxes
     for (const k of keepouts) {
       const x = Math.min(k.x1, k.x2);
       const y = Math.min(k.y1, k.y2);
@@ -384,27 +488,81 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       ctx.setLineDash([]);
     }
 
-    // Live draft keepout rectangle
+    // 8. Dense Zone outlines
+    for (const dz of denseZones) {
+      const x = Math.min(dz.x1, dz.x2);
+      const y = Math.min(dz.y1, dz.y2);
+      const w = Math.abs(dz.x2 - dz.x1);
+      const h = Math.abs(dz.y2 - dz.y1);
+      ctx.strokeStyle = colors.denseStroke;
+      ctx.lineWidth = 1.4 / scale;
+      ctx.setLineDash([6 / scale, 3 / scale]);
+      ctx.strokeRect(x, y, w, h);
+      ctx.setLineDash([]);
+    }
+
+    // 9. Manual Ribs centerlines (subtle dashed guide showing where user placed them)
+    for (const r of ribs) {
+      ctx.strokeStyle = colors.ribLine;
+      ctx.lineWidth = 1.4 / scale;
+      ctx.setLineDash([4 / scale, 3 / scale]);
+      ctx.beginPath();
+      ctx.moveTo(r.x1, r.y1);
+      ctx.lineTo(r.x2, r.y2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Draft rib preview (exact capsule width!)
+    if (draftRib) {
+      ctx.save();
+      ctx.strokeStyle = colors.ribDraft;
+      ctx.lineWidth = params.ribWidth;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(draftRib.x1, draftRib.y1);
+      ctx.lineTo(draftRib.x2, draftRib.y2);
+      ctx.stroke();
+      ctx.strokeStyle = colors.ribLine;
+      ctx.lineWidth = 1.2 / scale;
+      ctx.beginPath();
+      ctx.moveTo(draftRib.x1, draftRib.y1);
+      ctx.lineTo(draftRib.x2, draftRib.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Draft box preview (keepout or dense)
     if (draftBox) {
       const x = Math.min(draftBox.x1, draftBox.x2);
       const y = Math.min(draftBox.y1, draftBox.y2);
       const w = Math.abs(draftBox.x2 - draftBox.x1);
       const h = Math.abs(draftBox.y2 - draftBox.y1);
-      ctx.fillStyle = colors.keepoutFill;
+      const isDense = dragRef.current.mode === 'dense';
+      ctx.fillStyle = isDense ? colors.denseFill : colors.keepoutFill;
       ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = colors.keepoutStroke;
+      ctx.strokeStyle = isDense ? colors.denseStroke : colors.keepoutStroke;
       ctx.lineWidth = 1.8 / scale;
       ctx.strokeRect(x, y, w, h);
     }
 
-    // 7. Outer contours
+    // Magnetic snap ring when drawing ribs
+    if (tool === 'rib' && snapPt) {
+      ctx.strokeStyle = colors.snapRing;
+      ctx.lineWidth = 1.8 / scale;
+      ctx.beginPath();
+      ctx.arc(snapPt.x, snapPt.y, 6 / scale, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 10. Outer contours
     ctx.strokeStyle = colors.outer;
     ctx.lineWidth = 1.6 / scale;
     ctx.beginPath();
     for (const region of part.regions) traceLoop(ctx, region.outer);
     ctx.stroke();
 
-    // 8. Original holes
+    // 11. Original holes
     ctx.strokeStyle = colors.hole;
     ctx.lineWidth = 1.4 / scale;
     ctx.beginPath();
@@ -415,24 +573,61 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
 
     ctx.restore();
 
-    // Draft box live dimension callout (screen-space)
+    // Screen-space small badges on dense/keepout zones
+    ctx.font = '600 10px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    for (const dz of denseZones) {
+      const sx = tx + Math.min(dz.x1, dz.x2) * scale + 4;
+      const sy = ty - Math.max(dz.y1, dz.y2) * scale + 4;
+      ctx.fillStyle = colors.bg;
+      ctx.fillRect(sx - 2, sy - 1, 56, 13);
+      ctx.fillStyle = colors.denseStroke;
+      ctx.fillText(`DENS ${dz.factor.toFixed(1)}×`, sx, sy + 1);
+    }
+    for (const k of keepouts) {
+      const sx = tx + Math.min(k.x1, k.x2) * scale + 4;
+      const sy = ty - Math.max(k.y1, k.y2) * scale + 4;
+      ctx.fillStyle = colors.bg;
+      ctx.fillRect(sx - 2, sy - 1, 36, 13);
+      ctx.fillStyle = colors.keepoutStroke;
+      ctx.fillText('SOLID', sx, sy + 1);
+    }
+
+    // Draft dimension callouts
     if (draftBox) {
+      const isDense = dragRef.current.mode === 'dense';
       const wMm = Math.abs(draftBox.x2 - draftBox.x1);
       const hMm = Math.abs(draftBox.y2 - draftBox.y1);
       const sx = tx + ((draftBox.x1 + draftBox.x2) * 0.5) * scale;
       const sy = ty - Math.max(draftBox.y1, draftBox.y2) * scale - 14;
-      const label = `${wMm.toFixed(1)} × ${hMm.toFixed(1)} mm`;
+      const label = `${isDense ? 'DENS ' : ''}${wMm.toFixed(1)} × ${hMm.toFixed(1)} mm`;
       ctx.font = '500 11px "IBM Plex Mono", monospace';
       const lw = ctx.measureText(label).width + 10;
       ctx.fillStyle = colors.bg;
       ctx.fillRect(sx - lw * 0.5, sy - 8, lw, 16);
-      ctx.fillStyle = colors.keepoutStroke;
+      ctx.fillStyle = isDense ? colors.denseStroke : colors.keepoutStroke;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(label, sx, sy);
     }
 
-    // 9. Overall dimension callouts
+    if (draftRib) {
+      const len = Math.hypot(draftRib.x2 - draftRib.x1, draftRib.y2 - draftRib.y1);
+      const sx = tx + ((draftRib.x1 + draftRib.x2) * 0.5) * scale;
+      const sy = ty - ((draftRib.y1 + draftRib.y2) * 0.5) * scale - 16;
+      const label = `Rib ${len.toFixed(1)} mm · w ${params.ribWidth.toFixed(1)}`;
+      ctx.font = '500 11px "IBM Plex Mono", monospace';
+      const lw = ctx.measureText(label).width + 10;
+      ctx.fillStyle = colors.bg;
+      ctx.fillRect(sx - lw * 0.5, sy - 8, lw, 16);
+      ctx.fillStyle = colors.ribLine;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, sx, sy);
+    }
+
+    // 12. Overall dimension callouts
     if (showDims) {
       const { minX, minY, maxX, maxY, width, height } = part.bbox;
       const sx1 = tx + minX * scale;
@@ -488,6 +683,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     part,
     result,
     params.mode,
+    params.ribWidth,
     view,
     size,
     showGrid,
@@ -496,7 +692,11 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     theme,
     hoveredPocket,
     keepouts,
+    ribs,
+    denseZones,
     draftBox,
+    draftRib,
+    snapPt,
     tool,
   ]);
 
@@ -524,9 +724,8 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     if (!rect) return;
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
-    const w = screenToWorld(mx, my);
+    const rawW = screenToWorld(mx, my);
 
-    // Middle or right mouse always pans
     if (e.button === 1 || e.button === 2 || tool === 'pan') {
       dragRef.current = {
         active: true,
@@ -535,37 +734,72 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         y: e.clientY,
         tx: view.tx,
         ty: view.ty,
-        wx: w.x,
-        wy: w.y,
+        wx: rawW.x,
+        wy: rawW.y,
       };
       return;
     }
 
     if (e.button === 0 && tool === 'exclude') {
-      const hitActive = hitTestPocket(w.x, w.y, result.pockets);
+      // Eraser checks: manual rib -> keepout -> denseZone -> pocket toggle
+      for (const r of ribs) {
+        if (distToSegment(rawW.x, rawW.y, r.x1, r.y1, r.x2, r.y2) <= Math.max(3.5, r.width * 0.6)) {
+          onRemoveRib(r.id);
+          return;
+        }
+      }
+      for (const k of keepouts) {
+        if (pointInBox(rawW.x, rawW.y, k)) {
+          onRemoveKeepout(k.id);
+          return;
+        }
+      }
+      for (const dz of denseZones) {
+        if (pointInBox(rawW.x, rawW.y, dz)) {
+          onRemoveDenseZone(dz.id);
+          return;
+        }
+      }
+      const hitActive = hitTestPocket(rawW.x, rawW.y, result.pockets);
       if (hitActive) {
         onToggleExcludePocket(hitActive.id);
         return;
       }
-      const hitExcl = hitTestPocket(w.x, w.y, result.excludedPockets);
+      const hitExcl = hitTestPocket(rawW.x, rawW.y, result.excludedPockets);
       if (hitExcl) {
         onToggleExcludePocket(hitExcl.id);
       }
       return;
     }
 
-    if (e.button === 0 && tool === 'keepout') {
+    if (e.button === 0 && (tool === 'keepout' || tool === 'dense')) {
       dragRef.current = {
         active: true,
-        mode: 'keepout',
+        mode: tool,
         x: e.clientX,
         y: e.clientY,
         tx: view.tx,
         ty: view.ty,
-        wx: w.x,
-        wy: w.y,
+        wx: rawW.x,
+        wy: rawW.y,
       };
-      setDraftBox({ x1: w.x, y1: w.y, x2: w.x, y2: w.y });
+      setDraftBox({ x1: rawW.x, y1: rawW.y, x2: rawW.x, y2: rawW.y });
+      return;
+    }
+
+    if (e.button === 0 && tool === 'rib') {
+      const { pt } = applySnap(rawW);
+      dragRef.current = {
+        active: true,
+        mode: 'rib',
+        x: e.clientX,
+        y: e.clientY,
+        tx: view.tx,
+        ty: view.ty,
+        wx: pt.x,
+        wy: pt.y,
+      };
+      setDraftRib({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
     }
   };
 
@@ -574,32 +808,47 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     if (!rect) return;
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
-    const w = screenToWorld(mx, my);
-    setCursorMm(w);
+    const rawW = screenToWorld(mx, my);
+    setCursorMm(rawW);
+
+    if (tool === 'rib') {
+      const { pt, snapped } = applySnap(rawW);
+      setSnapPt(snapped);
+      if (dragRef.current.active && dragRef.current.mode === 'rib') {
+        setDraftRib({
+          x1: dragRef.current.wx,
+          y1: dragRef.current.wy,
+          x2: pt.x,
+          y2: pt.y,
+        });
+        return;
+      }
+    } else if (snapPt) {
+      setSnapPt(null);
+    }
 
     if (dragRef.current.active) {
       if (dragRef.current.mode === 'pan') {
         const dx = e.clientX - dragRef.current.x;
         const dy = e.clientY - dragRef.current.y;
         setView((v) => ({ ...v, tx: dragRef.current.tx + dx, ty: dragRef.current.ty + dy }));
-      } else if (dragRef.current.mode === 'keepout') {
+      } else if (dragRef.current.mode === 'keepout' || dragRef.current.mode === 'dense') {
         setDraftBox({
           x1: dragRef.current.wx,
           y1: dragRef.current.wy,
-          x2: w.x,
-          y2: w.y,
+          x2: rawW.x,
+          y2: rawW.y,
         });
       }
       return;
     }
 
-    // Hover pocket inspection
-    const hitActive = hitTestPocket(w.x, w.y, result.pockets);
+    const hitActive = hitTestPocket(rawW.x, rawW.y, result.pockets);
     if (hitActive) {
       setHoveredPocket({ id: hitActive.id, areaMm2: hitActive.areaMm2, excluded: false });
       return;
     }
-    const hitExcl = hitTestPocket(w.x, w.y, result.excludedPockets);
+    const hitExcl = hitTestPocket(rawW.x, rawW.y, result.excludedPockets);
     if (hitExcl) {
       setHoveredPocket({ id: hitExcl.id, areaMm2: hitExcl.areaMm2, excluded: true });
       return;
@@ -608,19 +857,29 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   };
 
   const stopDrag = () => {
-    if (dragRef.current.active && dragRef.current.mode === 'keepout' && draftBox) {
-      const wMm = Math.abs(draftBox.x2 - draftBox.x1);
-      const hMm = Math.abs(draftBox.y2 - draftBox.y1);
-      if (wMm >= 3 && hMm >= 3) {
-        onAddKeepout(draftBox);
+    if (dragRef.current.active) {
+      if ((dragRef.current.mode === 'keepout' || dragRef.current.mode === 'dense') && draftBox) {
+        const wMm = Math.abs(draftBox.x2 - draftBox.x1);
+        const hMm = Math.abs(draftBox.y2 - draftBox.y1);
+        if (dragRef.current.mode === 'keepout' && wMm >= 3 && hMm >= 3) {
+          onAddKeepout(draftBox);
+        } else if (dragRef.current.mode === 'dense' && wMm >= 10 && hMm >= 10) {
+          onAddDenseZone({ ...draftBox, factor: 1.6 });
+        }
+        setDraftBox(null);
+      } else if (dragRef.current.mode === 'rib' && draftRib) {
+        const len = Math.hypot(draftRib.x2 - draftRib.x1, draftRib.y2 - draftRib.y1);
+        if (len >= 5) {
+          onAddRib({ ...draftRib, width: params.ribWidth });
+        }
+        setDraftRib(null);
       }
-      setDraftBox(null);
     }
     dragRef.current.active = false;
   };
 
   const canvasCursor =
-    tool === 'keepout'
+    tool === 'keepout' || tool === 'dense' || tool === 'rib'
       ? 'crosshair'
       : tool === 'exclude'
         ? hoveredPocket
@@ -632,8 +891,8 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     <div className="viewport-inner" data-tour="canvas2d">
       <div className="vp-header">
         <div className="vp-tools">
-          <span className="vp-title" style={{ marginRight: 8 }}>
-            2D DXF
+          <span className="vp-title" style={{ marginRight: 6 }}>
+            2D
           </span>
           <button
             className={`vp-btn ${tool === 'pan' ? 'active' : ''}`}
@@ -646,7 +905,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           <button
             className={`vp-btn ${tool === 'exclude' ? 'active' : ''}`}
             onClick={() => onToolChange('exclude')}
-            title="Click pe orice pocket pentru a-l elimina sau restaura (X)"
+            title="Click pe pocket / nervură / zonă pentru a o șterge sau restaura (X)"
           >
             <Eraser size={12} strokeWidth={1.6} />
             <span>Elimină</span>
@@ -654,19 +913,34 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           <button
             className={`vp-btn ${tool === 'keepout' ? 'active' : ''}`}
             onClick={() => onToolChange('keepout')}
-            title="Keep solid: trage un dreptunghi ca să păstrezi zona solidă fără pocket-uri (K)"
+            title="Keep solid: trage un dreptunghi fără pocket-uri (K)"
           >
             <SquarePlus size={12} strokeWidth={1.6} />
             <span>Keep solid</span>
+          </button>
+          <button
+            className={`vp-btn ${tool === 'rib' ? 'active' : ''}`}
+            onClick={() => onToolChange('rib')}
+            title="Nervură manuală: trage o linie între două puncte (snap pe găuri și colțuri) (R)"
+          >
+            <Slash size={12} strokeWidth={1.8} />
+            <span>Nervură</span>
+          </button>
+          <button
+            className={`vp-btn ${tool === 'dense' ? 'active' : ''}`}
+            onClick={() => onToolChange('dense')}
+            title="Zonă cu densitate mare: nervuri mai groase și celule mai dese (D)"
+          >
+            <Zap size={12} strokeWidth={1.6} />
+            <span>Densitate</span>
           </button>
           {hasManualEdits && (
             <button
               className="vp-btn vp-btn-danger"
               onClick={onClearManualEdits}
-              title="Șterge toate zonele solide și pocket-urile excluse manual"
+              title="Șterge toate editările manuale (nervuri, zone solide, densitate, excluderi)"
             >
               <Trash2 size={12} strokeWidth={1.6} />
-              <span>Șterge</span>
             </button>
           )}
         </div>
@@ -678,15 +952,13 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             title="Grilă milimetrică"
           >
             <Grid size={12} strokeWidth={1.6} />
-            <span>Grilă</span>
           </button>
           <button
             className={`vp-btn ${showSafeZone ? 'active' : ''}`}
             onClick={() => setShowSafeZone((v) => !v)}
-            title="Afișează zona sigură (după margini perete și găuri)"
+            title="Afișează zona sigură"
           >
             <ShieldAlert size={12} strokeWidth={1.6} />
-            <span>Zonă sigură</span>
           </button>
           <button
             className={`vp-btn ${showDims ? 'active' : ''}`}
@@ -694,11 +966,9 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             title="Cote gabarit"
           >
             <Ruler size={12} strokeWidth={1.6} />
-            <span>Cote</span>
           </button>
           <button className="vp-btn" onClick={fitView} title="Încadrează piesa (F)">
             <Maximize2 size={12} strokeWidth={1.6} />
-            <span>Fit</span>
           </button>
         </div>
       </div>
@@ -714,6 +984,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           stopDrag();
           setCursorMm(null);
           setHoveredPocket(null);
+          setSnapPt(null);
         }}
         onContextMenu={(e) => e.preventDefault()}
         onDoubleClick={() => {
@@ -735,13 +1006,12 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           <i className="swatch swatch-hole" /> Găuri
         </span>
         <span className="legend-item">
-          <i className="swatch swatch-pocket" /> Pocket (
-          {params.mode === 'through' ? 'Through' : `Blind ${params.pocketDepth} mm`})
+          <i className="swatch swatch-pocket" /> Pocket
         </span>
         {hoveredPocket && (
           <span className="cursor-hover-info">
             {hoveredPocket.excluded
-              ? `Exclus (${hoveredPocket.areaMm2.toFixed(0)} mm² · click = restaurare)`
+              ? `Exclus (${hoveredPocket.areaMm2.toFixed(0)} mm²)`
               : `Pocket: ${hoveredPocket.areaMm2.toFixed(0)} mm²`}
           </span>
         )}
