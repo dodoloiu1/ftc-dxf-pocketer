@@ -505,6 +505,54 @@ export function App() {
 
       if (isTextInput || tourOpen) return;
       const k = e.key.toLowerCase();
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (activeLayerId) {
+          const curr = currentSnapRef.current;
+          const tab = curr.tabs.find((t) => t.id === curr.activeTabId);
+          if (tab) {
+            if (tab.ribs.some((r) => r.id === activeLayerId)) {
+              e.preventDefault();
+              setActiveLayerId(null);
+              commitSnapshot({
+                activeTabId: curr.activeTabId,
+                tabs: curr.tabs.map((t) =>
+                  t.id === curr.activeTabId
+                    ? { ...t, ribs: t.ribs.filter((r) => r.id !== activeLayerId) }
+                    : t
+                ),
+              });
+              return;
+            }
+            if (tab.keepouts.some((ko) => ko.id === activeLayerId)) {
+              e.preventDefault();
+              setActiveLayerId(null);
+              commitSnapshot({
+                activeTabId: curr.activeTabId,
+                tabs: curr.tabs.map((t) =>
+                  t.id === curr.activeTabId
+                    ? { ...t, keepouts: t.keepouts.filter((ko) => ko.id !== activeLayerId) }
+                    : t
+                ),
+              });
+              return;
+            }
+            if (tab.denseZones.some((d) => d.id === activeLayerId)) {
+              e.preventDefault();
+              setActiveLayerId(null);
+              commitSnapshot({
+                activeTabId: curr.activeTabId,
+                tabs: curr.tabs.map((t) =>
+                  t.id === curr.activeTabId
+                    ? { ...t, denseZones: t.denseZones.filter((d) => d.id !== activeLayerId) }
+                    : t
+                ),
+              });
+              return;
+            }
+          }
+        }
+        return;
+      }
       if (k === 'v') setCanvasTool('pan');
       else if (k === 's') setCanvasTool('select');
       else if (k === 'x') setCanvasTool('exclude');
@@ -512,11 +560,14 @@ export function App() {
       else if (k === 'r') setCanvasTool('rib');
       else if (k === 'd') setCanvasTool('dense');
       else if (k === 'f') setResetSignal((n) => n + 1);
-      else if (k === 'escape') setCanvasTool('pan');
+      else if (k === 'escape') {
+        setActiveLayerId(null);
+        setCanvasTool('pan');
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, tourOpen]);
+  }, [handleUndo, handleRedo, tourOpen, activeLayerId, commitSnapshot]);
 
   // Persist everything to localStorage
   useEffect(() => {
@@ -665,6 +716,7 @@ export function App() {
   const handleAddKeepout = (box: Omit<KeepoutBox, 'id'>) => {
     const curr = currentSnapRef.current;
     const item: KeepoutBox = { id: makeId('ko'), ...box };
+    setActiveLayerId(item.id);
     commitSnapshot({
       activeTabId: curr.activeTabId,
       tabs: curr.tabs.map((t) =>
@@ -676,6 +728,7 @@ export function App() {
   const handleAddRib = (rib: Omit<ManualRib, 'id'>) => {
     const curr = currentSnapRef.current;
     const item: ManualRib = { id: makeId('rib'), ...rib };
+    setActiveLayerId(item.id);
     commitSnapshot({
       activeTabId: curr.activeTabId,
       tabs: curr.tabs.map((t) =>
@@ -687,6 +740,7 @@ export function App() {
   const handleAddDenseZone = (zone: Omit<DenseZone, 'id'>) => {
     const curr = currentSnapRef.current;
     const item: DenseZone = { id: makeId('dz'), ...zone };
+    setActiveLayerId(item.id);
     commitSnapshot({
       activeTabId: curr.activeTabId,
       tabs: curr.tabs.map((t) =>
@@ -1879,9 +1933,13 @@ export function App() {
                 denseZones={activeTab.denseZones}
                 pocketEdits={activeTab.pocketEdits}
                 activeLayerId={activeLayerId}
+                onSelectLayer={setActiveLayerId}
                 onAddKeepout={handleAddKeepout}
                 onAddRib={handleAddRib}
                 onAddDenseZone={handleAddDenseZone}
+                onUpdateRib={handleUpdateRib}
+                onUpdateDenseZone={handleUpdateDenseZone}
+                onToggleKeepoutHidden={handleToggleKeepoutHidden}
                 onUpsertPocketEdits={handleUpsertPocketEdits}
                 onResetPocketEdits={handleResetPocketEdits}
                 onExcludePockets={handleExcludePockets}
