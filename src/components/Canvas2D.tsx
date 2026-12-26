@@ -28,6 +28,8 @@ import type {
   PocketPolygon,
   PocketResult,
   Pt,
+  TopoOverlayMode,
+  TopoResultData,
 } from '../types';
 import ClipperLib from 'clipper-lib';
 import { circleLoop, ensureCCW, pointInPolygon } from '../geometry/math';
@@ -62,6 +64,8 @@ interface Canvas2DProps {
   onClearManualEdits: () => void;
   onToggleExcludePocket: (pocketId: string) => void;
   hasManualEdits: boolean;
+  topoResult?: TopoResultData | null;
+  topoOverlay?: TopoOverlayMode;
 }
 
 interface ViewState {
@@ -385,6 +389,8 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   onClearManualEdits,
   onToggleExcludePocket,
   hasManualEdits,
+  topoResult = null,
+  topoOverlay = 'none',
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -1021,6 +1027,52 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       ctx.restore();
     }
 
+    // 2b. Real FEM Topology Heatmap (von Mises stress or relative density)
+    if (params.pattern === 'topology' && topoResult && topoOverlay !== 'none') {
+      const { nx, ny, dx, minX, minY, activeMask, density, stress, maxStressMpa } = topoResult;
+      const maxS = Math.max(1e-4, maxStressMpa);
+      for (let iy = 0; iy < ny; iy++) {
+        for (let ix = 0; ix < nx; ix++) {
+          const ei = iy * nx + ix;
+          if (!activeMask[ei]) continue;
+          const x = minX + ix * dx;
+          const y = minY + iy * dx;
+          if (topoOverlay === 'density') {
+            const d = density[ei];
+            if (d < 0.08) continue;
+            ctx.fillStyle = isDark
+              ? `rgba(201, 198, 255, ${(d * 0.72).toFixed(3)})`
+              : `rgba(110, 28, 35, ${(d * 0.68).toFixed(3)})`;
+          } else {
+            // Stress heatmap: cool blue -> cyan -> amber -> crimson
+            const t = Math.min(1, Math.sqrt(stress[ei] / maxS));
+            if (density[ei] < 0.15) continue;
+            let r = 30;
+            let g = 100;
+            let b = 220;
+            if (t < 0.33) {
+              const u = t / 0.33;
+              r = Math.round(30 + u * 20);
+              g = Math.round(100 + u * 115);
+              b = Math.round(220 - u * 60);
+            } else if (t < 0.66) {
+              const u = (t - 0.33) / 0.33;
+              r = Math.round(50 + u * 195);
+              g = Math.round(215 - u * 45);
+              b = Math.round(160 - u * 135);
+            } else {
+              const u = (t - 0.66) / 0.34;
+              r = Math.round(245 - u * 6);
+              g = Math.round(170 - u * 120);
+              b = Math.round(25 + u * 35);
+            }
+            ctx.fillStyle = `rgba(${r},${g},${b},0.72)`;
+          }
+          ctx.fillRect(x, y, dx + 0.06, dx + 0.06);
+        }
+      }
+    }
+
     // 3. Safe zone overlay
     if (showSafeZone && result.safeZones.length > 0) {
       ctx.beginPath();
@@ -1372,6 +1424,47 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     }
     ctx.stroke();
 
+    // 11. FEM Boundary Conditions overlay (fixed support triangles & load arrows)
+    if (params.pattern === 'topology' && topoResult) {
+      const supR = 7.5 / scale;
+      ctx.fillStyle = 'rgba(52, 211, 153, 0.22)';
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 1.8 / scale;
+      for (const sp of topoResult.supportPts) {
+        ctx.beginPath();
+        ctx.moveTo(sp.x, sp.y - supR * 0.2);
+        ctx.lineTo(sp.x - supR * 0.85, sp.y - supR * 1.45);
+        ctx.lineTo(sp.x + supR * 0.85, sp.y - supR * 1.45);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      const arrowLen = 24 / scale;
+      const headLen = 6.5 / scale;
+      const dxL = topoResult.loadDir.x;
+      const dyL = topoResult.loadDir.y;
+      const nxL = -dyL;
+      const nyL = dxL;
+      ctx.strokeStyle = '#ef4444';
+      ctx.fillStyle = '#ef4444';
+      ctx.lineWidth = 2.2 / scale;
+      for (const lp of topoResult.loadPts) {
+        const ex = lp.x + dxL * arrowLen;
+        const ey = lp.y + dyL * arrowLen;
+        ctx.beginPath();
+        ctx.moveTo(lp.x, lp.y);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - dxL * headLen + nxL * headLen * 0.45, ey - dyL * headLen + nyL * headLen * 0.45);
+        ctx.lineTo(ex - dxL * headLen - nxL * headLen * 0.45, ey - dyL * headLen - nyL * headLen * 0.45);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
     ctx.restore();
 
     // Screen-space badges
@@ -1528,7 +1621,10 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     part,
     result,
     params.mode,
+    params.pattern,
     params.ribWidth,
+    topoResult,
+    topoOverlay,
     ribDrawWidth,
     activeLayerId,
     view,

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Box,
   Check,
@@ -15,6 +16,7 @@ import {
   Link2,
   Monitor,
   Moon,
+  Play,
   Plus,
   Redo2,
   RefreshCcw,
@@ -27,6 +29,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_PARAMS,
+  DEFAULT_TOPO_CONFIG,
   ENGINEERING_PRESETS,
   MATERIAL_PRESETS,
   type CanvasTool,
@@ -37,8 +40,13 @@ import {
   type PatternType,
   type PocketEdit,
   type PocketParams,
+  type TopoConfig,
+  type TopoLoadCase,
+  type TopoOverlayMode,
+  type TopoResultData,
   type UnitOverride,
 } from './types';
+import type { TopoWorkerRequest, TopoWorkerResponse } from './geometry/topologyWorker';
 import { parseDxfString } from './geometry/dxfParser';
 import { SAMPLE_PARTS } from './geometry/samples';
 import { computePockets } from './geometry/pocketEngine';
@@ -75,6 +83,7 @@ interface WorkspaceTab {
   ribs: ManualRib[];
   denseZones: DenseZone[];
   pocketEdits: PocketEdit[];
+  topoConfig?: TopoConfig;
 }
 
 interface WorkspaceSnapshot {
@@ -110,6 +119,14 @@ const PATTERNS: Array<{ id: PatternType; label: string; desc: string }> = [
   { id: 'hex', label: 'Hex Grid', desc: 'Fagure' },
   { id: 'rect', label: 'Rect Grid', desc: 'CNC' },
   { id: 'offset', label: 'Full Pocket', desc: 'Offset' },
+  { id: 'topology', label: 'Topology Opt', desc: 'FEM real' },
+];
+
+const TOPO_LOAD_CASES: Array<{ id: TopoLoadCase; label: string; desc: string }> = [
+  { id: 'bending', label: 'Încovoiere', desc: 'Braț / consolă: fixează un capăt, apasă pe celălalt' },
+  { id: 'tension', label: 'Tracțiune', desc: 'Întindere / compresiune de-a lungul axei lungi' },
+  { id: 'shear', label: 'Forfecare', desc: 'Încărcare diagonală / torsiune' },
+  { id: 'hub', label: 'Butuc / Hub', desc: 'Fixează șuruburile perimetrale, încarcă gaura centrală' },
 ];
 
 const THICKNESS_PRESETS_MM = [
@@ -396,6 +413,23 @@ export function App() {
   const [helpOpen, setHelpOpen] = useState<boolean>(false);
   const [sidebarTab, setSidebarTab] = useState<'params' | 'layers'>('params');
   const [activeLayerId, setActiveLayerId] = useState<string | null>(null);
+  const [topoResults, setTopoResults] = useState<Record<string, TopoResultData>>({});
+  const [topoProgress, setTopoProgress] = useState<{
+    tabId: string;
+    iter: number;
+    total: number;
+  } | null>(null);
+  const [topoError, setTopoError] = useState<string | null>(null);
+  const topoWorkerRef = useRef<Worker | null>(null);
+  const topoReqIdRef = useRef<number>(0);
+  const topoReqTabRef = useRef<Map<number, string>>(new Map());
+
+  useEffect(() => {
+    return () => {
+      topoWorkerRef.current?.terminate();
+      topoWorkerRef.current = null;
+    };
+  }, []);
 
   const [warningsDismissed, setWarningsDismissed] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -626,6 +660,100 @@ export function App() {
   }, [activeTab]);
 
   const activePart = activeParsed.part;
+  const activeTopoConfig: TopoConfig = useMemo(
+    () => ({ ...DEFAULT_TOPO_CONFIG, ...(activeTab.topoConfig ?? {}) }),
+    [activeTab.topoConfig]
+  );
+  const activeTopoResult = topoResults[activeTab.id] ?? null;
+
+  const activeMaterial =
+    MATERIAL_PRESETS.find((m) => m.id === params.materialId) ?? MATERIAL_PRESETS[0];
+
+  const topoKey = useMemo(
+    () =>
+      `${activeTab.id}|${activePart.entityCount}|${activePart.bbox.width.toFixed(1)}x${activePart.bbox.height.toFixed(1)}|${params.thickness.toFixed(2)}|${params.wallMargin}|${params.holeMargin}|${params.materialId}|${activeTopoConfig.loadCase}|${activeTopoConfig.volFrac}|${activeTopoConfig.meshRes}|${activeTopoConfig.forceN}|${activeTopoConfig.forceAngleDeg}|${activeTab.keepouts.filter((k) => !k.hidden).length}|${activeTab.ribs.filter((r) => !r.hidden).length}`,
+    [
+      activeTab.id,
+      activeTab.keepouts,
+      activeTab.ribs,
+      activePart.entityCount,
+      activePart.bbox.width,
+      activePart.bbox.height,
+      params.thickness,
+      params.wallMargin,
+      params.holeMargin,
+      params.materialId,
+      activeTopoConfig.loadCase,
+      activeTopoConfig.volFrac,
+      activeTopoConfig.meshRes,
+      activeTopoConfig.forceN,
+      activeTopoConfig.forceAngleDeg,
+    ]
+  );
+
+  const runTopoForActive = useCallback(() => {
+    setTopoError(null);
+    if (!topoWorkerRef.current) {
+      topoWorkerRef.current = new Worker(
+        new URL('./geometry/topologyWorker.ts', import.meta.url),
+        { type: 'module' }
+      );
+      topoWorkerRef.current.onmessage = (ev: MessageEvent<TopoWorkerResponse>) => {
+        const msg = ev.data;
+        const tabId = topoReqTabRef.current.get(msg.id);
+        if (!tabId) return;
+        if (msg.type === 'progress') {
+          setTopoProgress({ tabId, iter: msg.iter, total: msg.total });
+        } else if (msg.type === 'done') {
+          setTopoResults((prev) => ({ ...prev, [tabId]: msg.data }));
+          setTopoProgress((p) => (p?.tabId === tabId ? null : p));
+          topoReqTabRef.current.delete(msg.id);
+        } else if (msg.type === 'error') {
+          setTopoError(msg.message);
+          setTopoProgress((p) => (p?.tabId === tabId ? null : p));
+          topoReqTabRef.current.delete(msg.id);
+        }
+      };
+    }
+    // Cancel previous in-flight request for this same tab by terminating/replacing if busy
+    const id = ++topoReqIdRef.current;
+    topoReqTabRef.current.set(id, activeTab.id);
+    setTopoProgress({ tabId: activeTab.id, iter: 0, total: activeTopoConfig.meshRes >= 54 ? 22 : activeTopoConfig.meshRes >= 44 ? 26 : 28 });
+    const req: TopoWorkerRequest = {
+      id,
+      input: {
+        key: topoKey,
+        part: activePart,
+        params,
+        material: activeMaterial,
+        config: activeTopoConfig,
+        keepouts: activeTab.keepouts,
+        ribs: activeTab.ribs,
+      },
+    };
+    topoWorkerRef.current.postMessage(req);
+  }, [activeTab.id, activeTab.keepouts, activeTab.ribs, activePart, params, activeMaterial, activeTopoConfig, topoKey]);
+
+  // Auto-run FEM once when user switches a tab to Topology Opt with no result yet
+  useEffect(() => {
+    if (params.pattern !== 'topology') return;
+    if (topoResults[activeTab.id]?.key === topoKey) return;
+    if (topoProgress?.tabId === activeTab.id) return;
+    if (topoResults[activeTab.id]) return; // don't auto-recompute on every slider tick after initial solve!
+    runTopoForActive();
+  }, [params.pattern, activeTab.id, topoKey, topoResults, topoProgress, runTopoForActive]);
+
+  const updateTopoConfig = (patch: Partial<TopoConfig>) => {
+    const curr = currentSnapRef.current;
+    setTabs(
+      curr.tabs.map((t) =>
+        t.id === curr.activeTabId
+          ? { ...t, topoConfig: { ...DEFAULT_TOPO_CONFIG, ...(t.topoConfig ?? {}), ...patch } }
+          : t
+      )
+    );
+  };
+
   const result = useMemo(
     () =>
       computePockets(activePart, params, {
@@ -634,6 +762,7 @@ export function App() {
         ribs: activeTab.ribs,
         denseZones: activeTab.denseZones,
         pocketEdits: activeTab.pocketEdits,
+        topoVoidLoops: activeTopoResult?.voidLoops,
       }),
     [
       activePart,
@@ -643,17 +772,16 @@ export function App() {
       activeTab.ribs,
       activeTab.denseZones,
       activeTab.pocketEdits,
+      activeTopoResult?.voidLoops,
     ]
   );
 
   const allWarnings = useMemo(() => {
     const list = [...activePart.warnings, ...result.warnings];
     if (activeParsed.error) list.unshift(activeParsed.error);
+    if (topoError) list.unshift(`FEM: ${topoError}`);
     return list;
-  }, [activePart.warnings, result.warnings, activeParsed.error]);
-
-  const activeMaterial =
-    MATERIAL_PRESETS.find((m) => m.id === params.materialId) ?? MATERIAL_PRESETS[0];
+  }, [activePart.warnings, result.warnings, activeParsed.error, topoError]);
 
   const styleSignature = (p: PocketParams) =>
     `${p.pattern}|${p.mode}|${p.thickness}|${p.pocketDepth}|${p.wallMargin}|${p.holeMargin}|${p.ribWidth}|${p.cellSize}|${p.filletRadius}|${p.angleDeg}|${p.materialId}`;
@@ -1626,6 +1754,186 @@ export function App() {
             </div>
           </div>
 
+          {params.pattern === 'topology' && (
+            <div className="section topo-panel">
+              <div className="section-header">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Activity size={12} strokeWidth={1.8} />
+                  <span>Analiză topologică (FEM)</span>
+                </span>
+                {activeTopoResult && activeTopoResult.key !== topoKey && (
+                  <span className="topo-stale-tag">Depășit</span>
+                )}
+              </div>
+
+              <div className="preset-grid">
+                {TOPO_LOAD_CASES.map((lc) => (
+                  <button
+                    key={lc.id}
+                    className={`preset-btn ${activeTopoConfig.loadCase === lc.id ? 'active' : ''}`}
+                    title={lc.desc}
+                    onClick={() => updateTopoConfig({ loadCase: lc.id })}
+                  >
+                    {lc.label}
+                  </button>
+                ))}
+              </div>
+
+              <ParamSlider
+                label="Volum solid țintă"
+                value={Math.round(activeTopoConfig.volFrac * 100)}
+                defaultValue={Math.round(DEFAULT_TOPO_CONFIG.volFrac * 100)}
+                min={25}
+                max={80}
+                step={2}
+                unit="%"
+                onChange={(v) => updateTopoConfig({ volFrac: Math.max(0.25, Math.min(0.8, v / 100)) })}
+              />
+
+              <div className="two-col">
+                <div className="param-row">
+                  <span className="param-label">Forță</span>
+                  <span className="param-input-wrap" style={{ width: '100%' }}>
+                    <input
+                      className="param-num"
+                      style={{ flex: 1 }}
+                      type="number"
+                      step={50}
+                      min={1}
+                      value={activeTopoConfig.forceN}
+                      onChange={(e) =>
+                        updateTopoConfig({ forceN: Math.max(1, parseFloat(e.target.value) || 1) })
+                      }
+                    />
+                    <span className="param-unit">N</span>
+                  </span>
+                </div>
+                <div className="param-row">
+                  <span className="param-label">Unghi</span>
+                  <span className="param-input-wrap" style={{ width: '100%' }}>
+                    <input
+                      className="param-num"
+                      style={{ flex: 1 }}
+                      type="number"
+                      step={15}
+                      value={activeTopoConfig.forceAngleDeg}
+                      onChange={(e) =>
+                        updateTopoConfig({ forceAngleDeg: parseFloat(e.target.value) || 0 })
+                      }
+                    />
+                    <span className="param-unit">°</span>
+                  </span>
+                </div>
+              </div>
+
+              <div className="param-row">
+                <span className="param-label">Rezoluție mesh</span>
+                <div className="topo-seg">
+                  {([
+                    { v: 34 as const, l: 'Rapid' },
+                    { v: 44 as const, l: 'Mediu' },
+                    { v: 54 as const, l: 'Fin' },
+                  ]).map((opt) => (
+                    <button
+                      key={opt.v}
+                      className={`topo-seg-btn ${activeTopoConfig.meshRes === opt.v ? 'active' : ''}`}
+                      onClick={() => updateTopoConfig({ meshRes: opt.v })}
+                    >
+                      {opt.l}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="param-row">
+                <span className="param-label">Overlay 2D</span>
+                <div className="topo-seg">
+                  {([
+                    { v: 'none' as TopoOverlayMode, l: 'Pockets' },
+                    { v: 'density' as TopoOverlayMode, l: 'Densitate' },
+                    { v: 'stress' as TopoOverlayMode, l: 'Stres vM' },
+                  ]).map((opt) => (
+                    <button
+                      key={opt.v}
+                      className={`topo-seg-btn ${activeTopoConfig.overlay === opt.v ? 'active' : ''}`}
+                      onClick={() => updateTopoConfig({ overlay: opt.v })}
+                    >
+                      {opt.l}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                className="btn btn-primary topo-run-btn"
+                onClick={runTopoForActive}
+                disabled={topoProgress?.tabId === activeTab.id}
+              >
+                <Play size={12} strokeWidth={2} />
+                <span>
+                  {topoProgress?.tabId === activeTab.id
+                    ? `Calculez FEM… ${topoProgress.iter}/${topoProgress.total}`
+                    : activeTopoResult
+                      ? 'Recalculează FEM'
+                      : 'Rulează analiza FEM'}
+                </span>
+              </button>
+
+              {topoProgress?.tabId === activeTab.id && (
+                <div className="topo-prog-track">
+                  <div
+                    className="topo-prog-fill"
+                    style={{
+                      width: `${Math.min(100, Math.round((topoProgress.iter / Math.max(1, topoProgress.total)) * 100))}%`,
+                    }}
+                  />
+                </div>
+              )}
+
+              {activeTopoResult && (
+                <div className="topo-metrics">
+                  <div>
+                    <span>Rigiditate</span>
+                    <strong>{(activeTopoResult.stiffnessRatio * 100).toFixed(1)}%</strong>
+                  </div>
+                  <div>
+                    <span>Deplasare max</span>
+                    <strong>{activeTopoResult.maxDispMm.toFixed(3)} mm</strong>
+                  </div>
+                  <div>
+                    <span>Stres vM max</span>
+                    <strong>{activeTopoResult.maxStressMpa.toFixed(1)} MPa</strong>
+                  </div>
+                  <div>
+                    <span>Factor siguranță</span>
+                    <strong
+                      className={
+                        activeTopoResult.safetyFactor >= 2
+                          ? 'sf-ok'
+                          : activeTopoResult.safetyFactor >= 1.2
+                            ? 'sf-warn'
+                            : 'sf-bad'
+                      }
+                    >
+                      {activeTopoResult.safetyFactor >= 50
+                        ? '>50×'
+                        : `${activeTopoResult.safetyFactor.toFixed(2)}×`}
+                    </strong>
+                  </div>
+                  <div className="topo-metrics-foot">
+                    <span>
+                      {activeTopoResult.nx}×{activeTopoResult.ny} elem · {activeTopoResult.iterations} iter ·{' '}
+                      {(activeTopoResult.elapsedMs / 1000).toFixed(1)} s
+                    </span>
+                    <span className="topo-bc-legend">
+                      <i className="bc-fix" /> Fix <i className="bc-load" /> Forță
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="section">
             <div className="section-header">
               <span>Dimensiuni</span>
@@ -1717,7 +2025,7 @@ export function App() {
               onChange={(v, c) => updateParam('holeMargin', Math.max(0, v), c)}
             />
 
-            {params.pattern !== 'offset' && (
+            {params.pattern !== 'offset' && params.pattern !== 'topology' && (
               <>
                 <ParamSlider
                   label="Lățime nervură (rib)"
@@ -1772,7 +2080,7 @@ export function App() {
                   onChange={(v, c) => updateParam('endmillDia', Math.max(0, v), c)}
                 />
 
-                {params.pattern !== 'offset' && (
+                {params.pattern !== 'offset' && params.pattern !== 'topology' && (
                   <>
                     <ParamSlider
                       label="Unghi grilă"
@@ -1949,6 +2257,8 @@ export function App() {
                 onClearManualEdits={handleClearManualEdits}
                 onToggleExcludePocket={handleToggleExcludePocket}
                 hasManualEdits={hasManualEdits}
+                topoResult={activeTopoResult}
+                topoOverlay={activeTopoConfig.overlay}
               />
             </section>
           )}

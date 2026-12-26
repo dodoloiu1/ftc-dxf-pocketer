@@ -22,6 +22,7 @@ export interface PocketExtras {
   ribs?: ManualRib[];
   denseZones?: DenseZone[];
   pocketEdits?: PocketEdit[];
+  topoVoidLoops?: Loop[];
 }
 
 function cleanPolygonToCPath(points: Pt[]): CPath | null {
@@ -726,6 +727,18 @@ export function computePockets(
     if (p.pattern === 'offset') {
       return pathsToExPolygons(safeRegion);
     }
+    if (p.pattern === 'topology') {
+      const loops = extras.topoVoidLoops ?? [];
+      if (loops.length === 0) return [];
+      const topoPaths: CPaths = [];
+      for (const l of loops) {
+        const cp = cleanPolygonToCPath(l);
+        if (cp) topoPaths.push(cp);
+      }
+      if (topoPaths.length === 0) return [];
+      const unionVoid = booleanPaths(topoPaths, [], ClipperLib.ClipType.ctUnion);
+      return booleanExPolygons(safeRegion, unionVoid, ClipperLib.ClipType.ctIntersection);
+    }
     if (p.pattern === 'truss') {
       const trussCells = generateAdaptiveTrussCells(part, p);
       return booleanExPolygons(safeRegion, trussCells, ClipperLib.ClipType.ctIntersection);
@@ -739,7 +752,7 @@ export function computePockets(
 
   // Generate raw pockets (splitting normal vs graded high-density reinforced zones)
   let rawPocketEx: ClipperLib.ExPolygons = [];
-  if (validDenseZones.length === 0) {
+  if (params.pattern === 'topology' || validDenseZones.length === 0) {
     rawPocketEx = clipWithPattern(allSafePaths, params);
   } else {
     // Group overlapping zones by densityPct (highest density takes precedence on overlap)

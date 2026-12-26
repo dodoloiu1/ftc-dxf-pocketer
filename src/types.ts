@@ -28,14 +28,63 @@ export interface ParsedPart {
   entityCount: number;
 }
 
-export type PatternType = 'truss' | 'isogrid' | 'hex' | 'rect' | 'offset';
+export type PatternType = 'truss' | 'isogrid' | 'hex' | 'rect' | 'offset' | 'topology';
 export type PocketMode = 'through' | 'blind';
 export type UnitOverride = 'auto' | 'mm' | 'in';
+
+export type TopoLoadCase = 'bending' | 'tension' | 'shear' | 'hub';
+export type TopoOverlayMode = 'none' | 'density' | 'stress';
+
+export interface TopoConfig {
+  loadCase: TopoLoadCase;
+  volFrac: number; // 0.25 .. 0.80 target solid fraction inside design domain
+  meshRes: 34 | 44 | 54; // elements along longest axis
+  forceN: number; // total applied load magnitude in Newtons
+  forceAngleDeg: number; // load direction angle offset (degrees)
+  overlay: TopoOverlayMode;
+}
+
+export const DEFAULT_TOPO_CONFIG: TopoConfig = {
+  loadCase: 'bending',
+  volFrac: 0.52,
+  meshRes: 44,
+  forceN: 250,
+  forceAngleDeg: 0,
+  overlay: 'stress',
+};
+
+export interface TopoResultData {
+  key: string; // identifies part+config+margin hash
+  nx: number;
+  ny: number;
+  dx: number; // element size in mm
+  minX: number;
+  minY: number;
+  activeMask: Uint8Array; // 1 = inside plate, 0 = outside/hole
+  density: Float32Array; // 0..1 optimized relative density per element
+  stress: Float32Array; // element von Mises stress in MPa (normalized to forceN)
+  maxStressMpa: number;
+  maxDispMm: number;
+  complianceSolid: number;
+  complianceOpt: number;
+  stiffnessRatio: number; // complianceSolid / complianceOpt (0..1)
+  safetyFactor: number; // yieldMpa / maxStressMpa
+  volFracActual: number;
+  iterations: number;
+  elapsedMs: number;
+  supportPts: Pt[];
+  loadPts: Pt[];
+  loadDir: Pt; // unit vector of applied force
+  voidLoops: Loop[]; // smooth marching-squares void contours in world mm
+}
 
 export interface MaterialPreset {
   id: string;
   name: string;
   densityGcm3: number;
+  youngGpa: number; // Young's modulus (GPa) for real FEM
+  poisson: number; // Poisson's ratio
+  yieldMpa: number; // Yield strength (MPa) for safety factor
   colorHex: string;
   metalness: number;
   roughness: number;
@@ -46,6 +95,9 @@ export const MATERIAL_PRESETS: MaterialPreset[] = [
     id: 'alu6061',
     name: 'Aluminiu 6061',
     densityGcm3: 2.7,
+    youngGpa: 69,
+    poisson: 0.33,
+    yieldMpa: 276,
     colorHex: '#b8c4d0',
     metalness: 0.78,
     roughness: 0.32,
@@ -54,6 +106,9 @@ export const MATERIAL_PRESETS: MaterialPreset[] = [
     id: 'alu6082',
     name: 'Aluminiu 6082',
     densityGcm3: 2.7,
+    youngGpa: 70,
+    poisson: 0.33,
+    yieldMpa: 255,
     colorHex: '#c4cdd6',
     metalness: 0.82,
     roughness: 0.28,
@@ -62,6 +117,9 @@ export const MATERIAL_PRESETS: MaterialPreset[] = [
     id: 'polycarb',
     name: 'Policarbonat',
     densityGcm3: 1.2,
+    youngGpa: 2.35,
+    poisson: 0.37,
+    yieldMpa: 62,
     colorHex: '#7cc4e8',
     metalness: 0.05,
     roughness: 0.22,
@@ -70,6 +128,9 @@ export const MATERIAL_PRESETS: MaterialPreset[] = [
     id: 'delrin',
     name: 'Delrin / POM',
     densityGcm3: 1.41,
+    youngGpa: 3.1,
+    poisson: 0.35,
+    yieldMpa: 68,
     colorHex: '#e8edf2',
     metalness: 0.04,
     roughness: 0.45,
@@ -78,6 +139,9 @@ export const MATERIAL_PRESETS: MaterialPreset[] = [
     id: 'carbon',
     name: 'Carbon Fiber',
     densityGcm3: 1.6,
+    youngGpa: 70,
+    poisson: 0.3,
+    yieldMpa: 550,
     colorHex: '#2f353d',
     metalness: 0.35,
     roughness: 0.42,
@@ -86,6 +150,9 @@ export const MATERIAL_PRESETS: MaterialPreset[] = [
     id: 'pla',
     name: 'PLA (3D Print)',
     densityGcm3: 1.24,
+    youngGpa: 3.5,
+    poisson: 0.36,
+    yieldMpa: 50,
     colorHex: '#e88b3d',
     metalness: 0.02,
     roughness: 0.55,
@@ -94,6 +161,9 @@ export const MATERIAL_PRESETS: MaterialPreset[] = [
     id: 'petg',
     name: 'PETG (3D Print)',
     densityGcm3: 1.27,
+    youngGpa: 2.1,
+    poisson: 0.38,
+    yieldMpa: 48,
     colorHex: '#4f9cf9',
     metalness: 0.02,
     roughness: 0.38,
