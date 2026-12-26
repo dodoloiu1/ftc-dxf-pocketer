@@ -230,6 +230,8 @@ export interface KeepoutBox {
   y1: number;
   x2: number;
   y2: number;
+  shape?: DenseShape;
+  points?: Pt[]; // closed polygon in world mm (for circle brush & lasso keepouts)
   hidden?: boolean;
 }
 

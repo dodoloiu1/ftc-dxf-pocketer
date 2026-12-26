@@ -220,6 +220,8 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
             const selected = activeLayerId === k.id;
             const w = Math.abs(k.x2 - k.x1);
             const h = Math.abs(k.y2 - k.y1);
+            const shapeLabel =
+              k.shape === 'circle' ? 'Brush' : k.shape === 'lasso' ? 'Lasso' : 'Solid';
             return (
               <div
                 key={k.id}
@@ -230,7 +232,9 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                   onClick={() => onSelectLayer(selected ? null : k.id)}
                 >
                   <span className="layer-dot" style={{ background: '#f59e0b' }} />
-                  <span className="layer-name">Solid #{i + 1}</span>
+                  <span className="layer-name">
+                    {shapeLabel} #{i + 1}
+                  </span>
                   <span className="layer-meta">
                     {w.toFixed(0)}×{h.toFixed(0)}
                   </span>

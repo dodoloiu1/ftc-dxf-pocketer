@@ -24,9 +24,31 @@ export interface PocketExtras {
   pocketEdits?: PocketEdit[];
 }
 
+function cleanPolygonToCPath(points: Pt[]): CPath | null {
+  if (!Array.isArray(points) || points.length < 3) return null;
+  const raw = toCPath(ensureCCW(points));
+  // Heal self-intersecting lassos or legacy overlapping brush strokes cleanly
+  const simplified = ClipperLib.Clipper.SimplifyPolygon(
+    raw,
+    ClipperLib.PolyFillType.pftNonZero
+  );
+  if (simplified.length === 0) return null;
+  let best = simplified[0];
+  let bestA = Math.abs(ClipperLib.Clipper.Area(best));
+  for (let i = 1; i < simplified.length; i++) {
+    const a = Math.abs(ClipperLib.Clipper.Area(simplified[i]));
+    if (a > bestA) {
+      bestA = a;
+      best = simplified[i];
+    }
+  }
+  if (ClipperLib.Clipper.Area(best) < 0) best.reverse();
+  return best.length >= 3 ? best : null;
+}
+
 function denseZoneToCPath(dz: DenseZone): CPath | null {
   if (Array.isArray(dz.points) && dz.points.length >= 3) {
-    return toCPath(ensureCCW(dz.points));
+    return cleanPolygonToCPath(dz.points);
   }
   if (
     dz.x1 !== undefined &&
@@ -38,6 +60,14 @@ function denseZoneToCPath(dz: DenseZone): CPath | null {
     return boxToCPath({ x1: dz.x1, y1: dz.y1, x2: dz.x2, y2: dz.y2 });
   }
   return null;
+}
+
+function keepoutToCPath(k: KeepoutBox): CPath | null {
+  if (Array.isArray(k.points) && k.points.length >= 3) {
+    return cleanPolygonToCPath(k.points);
+  }
+  if (Math.abs(k.x2 - k.x1) <= 0.5 || Math.abs(k.y2 - k.y1) <= 0.5) return null;
+  return boxToCPath(k);
 }
 
 function getDensePct(dz: DenseZone): number {
@@ -625,8 +655,8 @@ export function computePockets(
   }
 
   const manualKeepoutPaths: CPaths = keepouts
-    .filter((k) => Math.abs(k.x2 - k.x1) > 0.5 && Math.abs(k.y2 - k.y1) > 0.5)
-    .map(boxToCPath);
+    .map(keepoutToCPath)
+    .filter((p): p is CPath => p !== null);
 
   const manualRibPaths: CPaths = buildRibPaths(manualRibs);
 

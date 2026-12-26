@@ -29,7 +29,8 @@ import type {
   PocketResult,
   Pt,
 } from '../types';
-import { circleLoop, pointInPolygon } from '../geometry/math';
+import ClipperLib from 'clipper-lib';
+import { circleLoop, ensureCCW, pointInPolygon } from '../geometry/math';
 import { RichTooltip } from './RichTooltip';
 
 interface Canvas2DProps {
@@ -266,6 +267,30 @@ function getDensePoints(dz: DenseZone): Pt[] {
   return [];
 }
 
+function getKeepoutPoints(k: KeepoutBox): Pt[] {
+  if (Array.isArray(k.points) && k.points.length >= 3) return k.points;
+  return [
+    { x: k.x1, y: k.y1 },
+    { x: k.x2, y: k.y1 },
+    { x: k.x2, y: k.y2 },
+    { x: k.x1, y: k.y2 },
+  ];
+}
+
+function pointsBBox(pts: Pt[]): { x1: number; y1: number; x2: number; y2: number } {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { x1: minX, y1: minY, x2: maxX, y2: maxY };
+}
+
 function getDensePct(dz: DenseZone): number {
   if (typeof dz.densityPct === 'number') return dz.densityPct;
   if (typeof dz.factor === 'number') return Math.round((dz.factor - 1) * 100);
@@ -282,25 +307,53 @@ function pointInBox(px: number, py: number, b: { x1: number; y1: number; x2: num
 
 function makeCapsulePolygonFromStroke(pts: Pt[], radius: number): Pt[] {
   if (pts.length === 0) return [];
-  // Simple bounding convex/envelope union: for a single tap return circle
   if (pts.length === 1) {
-    return circleLoop(pts[0].x, pts[0].y, radius, 28);
+    return circleLoop(pts[0].x, pts[0].y, radius, 40);
   }
-  // Build clean extruded ribbon polygon along stroke polyline (approximate with left/right normals + caps)
-  const left: Pt[] = [];
-  const right: Pt[] = [];
-  for (let i = 0; i < pts.length; i++) {
-    const prev = pts[Math.max(0, i - 1)];
-    const next = pts[Math.min(pts.length - 1, i + 1)];
-    const dx = next.x - prev.x;
-    const dy = next.y - prev.y;
-    const len = Math.hypot(dx, dy) || 1;
-    const nx = -dy / len;
-    const ny = dx / len;
-    left.push({ x: pts[i].x + nx * radius, y: pts[i].y + ny * radius });
-    right.push({ x: pts[i].x - nx * radius, y: pts[i].y - ny * radius });
+  // Thin out ultra-close samples so ClipperOffset produces silky smooth arcs without tiny kinks
+  const thinned: Pt[] = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const prev = thinned[thinned.length - 1];
+    if (Math.hypot(pts[i].x - prev.x, pts[i].y - prev.y) >= 2.0) {
+      thinned.push(pts[i]);
+    }
   }
-  return [...left, ...right.reverse()];
+  const last = pts[pts.length - 1];
+  const tail = thinned[thinned.length - 1];
+  if (Math.hypot(last.x - tail.x, last.y - tail.y) > 0.25) {
+    thinned.push(last);
+  }
+  if (thinned.length === 1) {
+    return circleLoop(thinned[0].x, thinned[0].y, radius, 40);
+  }
+
+  // True Minkowski swept-circle capsule via ClipperLib (zero self-intersections, round end caps!)
+  const S = 1000;
+  const co = new ClipperLib.ClipperOffset(2.5, 0.35 * S);
+  co.AddPath(
+    thinned.map((p) => ({ X: Math.round(p.x * S), Y: Math.round(p.y * S) })),
+    ClipperLib.JoinType.jtRound,
+    ClipperLib.EndType.etOpenRound
+  );
+  const sol: ClipperLib.IntPoint[][] = [];
+  co.Execute(sol, radius * S);
+  if (sol.length === 0) {
+    return circleLoop(thinned[0].x, thinned[0].y, radius, 40);
+  }
+
+  // Pick the largest positive-area (CCW outer) contour; ignore any inner pinch hole
+  let best = sol[0];
+  let bestArea = -Infinity;
+  for (const path of sol) {
+    const a = ClipperLib.Clipper.Area(path);
+    if (a > bestArea) {
+      bestArea = a;
+      best = path;
+    }
+  }
+  const cleaned = ClipperLib.Clipper.CleanPolygon(best, 0.2 * S);
+  const src = cleaned.length >= 3 ? cleaned : best;
+  return ensureCCW(src.map((p) => ({ x: p.X / S, y: p.Y / S })));
 }
 
 export const Canvas2D: React.FC<Canvas2DProps> = ({
@@ -351,10 +404,12 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   const [hoveredRibHandle, setHoveredRibHandle] = useState<'p1' | 'p2' | null>(null);
   const [hoveredZone, setHoveredZone] = useState<{ kind: 'keepout' | 'dense'; id: string } | null>(null);
 
-  // Contextual settings for Dense & Rib tools
+  // Contextual settings for Dense, Keep solid & Rib tools
   const [denseShape, setDenseShape] = useState<DenseShape>('rect');
   const [densePct, setDensePct] = useState<number>(60);
   const [brushRadius, setBrushRadius] = useState<number>(24);
+  const [keepoutShape, setKeepoutShape] = useState<DenseShape>('rect');
+  const [keepoutBrushRadius, setKeepoutBrushRadius] = useState<number>(20);
   const [ribDrawWidth, setRibDrawWidth] = useState<number>(params.ribWidth);
 
   useEffect(() => {
@@ -381,6 +436,8 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     mode:
       | 'pan'
       | 'keepout'
+      | 'keepout-circle'
+      | 'keepout-lasso'
       | 'dense-rect'
       | 'dense-circle'
       | 'dense-lasso'
@@ -1080,23 +1137,23 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       ctx.setLineDash([]);
     }
 
-    // 7. Keepout boxes
+    // 7. Keepout zones (rect, brush capsule, lasso)
     for (const k of keepouts) {
+      const pts = getKeepoutPoints(k);
+      if (pts.length < 3) continue;
       const isAct = activeLayerId === k.id;
       const isDelHover = tool === 'exclude' && hoveredZone?.kind === 'keepout' && hoveredZone.id === k.id;
       const isSelHover = tool === 'select' && hoveredZone?.kind === 'keepout' && hoveredZone.id === k.id;
-      const x = Math.min(k.x1, k.x2);
-      const y = Math.min(k.y1, k.y2);
-      const w = Math.abs(k.x2 - k.x1);
-      const h = Math.abs(k.y2 - k.y1);
       ctx.save();
       ctx.globalAlpha = k.hidden ? 0.28 : 1;
+      ctx.beginPath();
+      traceLoop(ctx, pts);
       ctx.fillStyle = isDelHover ? 'rgba(239, 68, 68, 0.28)' : colors.keepoutFill;
-      ctx.fillRect(x, y, w, h);
+      ctx.fill();
       ctx.strokeStyle = isDelHover ? '#ef4444' : isAct ? '#ffffff' : isSelHover ? '#fbbf24' : colors.keepoutStroke;
       ctx.lineWidth = (isAct || isDelHover ? 2.6 : 1.4) / scale;
       ctx.setLineDash(isAct || isDelHover ? [] : [5 / scale, 3 / scale]);
-      ctx.strokeRect(x, y, w, h);
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -1208,10 +1265,11 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     }
 
     if (draftPoly && draftPoly.length >= 2) {
-      if (dragRef.current.mode === 'dense-circle') {
+      const isKeep = dragRef.current.mode === 'keepout-circle' || dragRef.current.mode === 'keepout-lasso';
+      if (dragRef.current.mode === 'dense-circle' || dragRef.current.mode === 'keepout-circle') {
         ctx.save();
-        ctx.strokeStyle = colors.denseFill;
-        ctx.lineWidth = brushRadius * 2;
+        ctx.strokeStyle = isKeep ? colors.keepoutFill : colors.denseFill;
+        ctx.lineWidth = (isKeep ? keepoutBrushRadius : brushRadius) * 2;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.beginPath();
@@ -1222,21 +1280,22 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       } else {
         ctx.beginPath();
         traceLoop(ctx, draftPoly);
-        ctx.fillStyle = colors.denseFill;
+        ctx.fillStyle = isKeep ? colors.keepoutFill : colors.denseFill;
         ctx.fill();
-        ctx.strokeStyle = colors.denseStroke;
+        ctx.strokeStyle = isKeep ? colors.keepoutStroke : colors.denseStroke;
         ctx.lineWidth = 1.6 / scale;
         ctx.stroke();
       }
     }
 
-    // Live circular brush cursor preview
-    if (tool === 'dense' && denseShape === 'circle' && cursorMm) {
-      ctx.strokeStyle = colors.denseStroke;
+    // Live circular brush cursor preview (Dense & Keep solid)
+    if (cursorMm && ((tool === 'dense' && denseShape === 'circle') || (tool === 'keepout' && keepoutShape === 'circle'))) {
+      const isKeep = tool === 'keepout';
+      ctx.strokeStyle = isKeep ? colors.keepoutStroke : colors.denseStroke;
       ctx.lineWidth = 1.3 / scale;
       ctx.setLineDash([4 / scale, 3 / scale]);
       ctx.beginPath();
-      ctx.arc(cursorMm.x, cursorMm.y, brushRadius, 0, Math.PI * 2);
+      ctx.arc(cursorMm.x, cursorMm.y, isKeep ? keepoutBrushRadius : brushRadius, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
     }
@@ -1336,8 +1395,12 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       ctx.globalAlpha = 1;
     }
     for (const k of keepouts) {
-      const sx = tx + Math.min(k.x1, k.x2) * scale + 4;
-      const sy = ty - Math.max(k.y1, k.y2) * scale + 4;
+      const pts = getKeepoutPoints(k);
+      if (pts.length === 0) continue;
+      const minX = Math.min(...pts.map((p) => p.x));
+      const maxY = Math.max(...pts.map((p) => p.y));
+      const sx = tx + minX * scale + 4;
+      const sy = ty - maxY * scale + 4;
       const txt = k.hidden ? 'SOLID (ascuns)' : 'SOLID';
       const tw = ctx.measureText(txt).width + 6;
       ctx.globalAlpha = k.hidden ? 0.45 : 1;
@@ -1375,19 +1438,21 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
 
     if (draftRib) {
       const len = Math.hypot(draftRib.x2 - draftRib.x1, draftRib.y2 - draftRib.y1);
-      const sx = tx + ((draftRib.x1 + draftRib.x2) * 0.5) * scale;
-      const sy = ty - ((draftRib.y1 + draftRib.y2) * 0.5) * scale - 18;
-      const label = draftRib.endValid
-        ? `Rib ${len.toFixed(1)} mm`
-        : 'Fixează capătul pe un punct de snap';
-      ctx.font = '500 11px "IBM Plex Mono", monospace';
-      const lw = ctx.measureText(label).width + 10;
-      ctx.fillStyle = colors.bg;
-      ctx.fillRect(sx - lw * 0.5, sy - 8, lw, 16);
-      ctx.fillStyle = draftRib.endValid ? colors.ribLine : '#ef4444';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, sx, sy);
+      if (len >= 4) {
+        const sx = tx + ((draftRib.x1 + draftRib.x2) * 0.5) * scale;
+        const sy = ty - ((draftRib.y1 + draftRib.y2) * 0.5) * scale - 18;
+        const label = draftRib.endValid
+          ? `Rib ${len.toFixed(1)} mm`
+          : 'Fixează capătul pe un punct de snap';
+        ctx.font = '500 11px "IBM Plex Mono", monospace';
+        const lw = ctx.measureText(label).width + 10;
+        ctx.fillStyle = colors.bg;
+        ctx.fillRect(sx - lw * 0.5, sy - 8, lw, 16);
+        ctx.fillStyle = draftRib.endValid ? colors.ribLine : '#ef4444';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, sx, sy);
+      }
     }
 
     if (draftBox) {
@@ -1491,6 +1556,8 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     denseShape,
     densePct,
     brushRadius,
+    keepoutShape,
+    keepoutBrushRadius,
     cursorMm,
   ]);
 
@@ -1637,7 +1704,8 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
 
       // 3. Hit-test keepout boxes & dense zones
       for (const k of keepouts) {
-        if (pointInBox(rawW.x, rawW.y, k)) {
+        const pts = getKeepoutPoints(k);
+        if (pts.length >= 3 && pointInPolygon(rawW, pts)) {
           setSelectedIds([]);
           onSelectLayer(k.id);
           return;
@@ -1682,7 +1750,8 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         }
       }
       for (const k of keepouts) {
-        if (pointInBox(rawW.x, rawW.y, k)) {
+        const pts = getKeepoutPoints(k);
+        if (pts.length >= 3 && pointInPolygon(rawW, pts)) {
           onRemoveKeepout(k.id);
           return;
         }
@@ -1705,19 +1774,49 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     }
 
     if (e.button === 0 && tool === 'keepout') {
-      dragRef.current = {
-        active: true,
-        mode: 'keepout',
-        x: e.clientX,
-        y: e.clientY,
-        tx: view.tx,
-        ty: view.ty,
-        wx: rawW.x,
-        wy: rawW.y,
-        startEdits: {},
-        startRib: null,
-      };
-      setDraftBox({ x1: rawW.x, y1: rawW.y, x2: rawW.x, y2: rawW.y });
+      if (keepoutShape === 'rect') {
+        dragRef.current = {
+          active: true,
+          mode: 'keepout',
+          x: e.clientX,
+          y: e.clientY,
+          tx: view.tx,
+          ty: view.ty,
+          wx: rawW.x,
+          wy: rawW.y,
+          startEdits: {},
+          startRib: null,
+        };
+        setDraftBox({ x1: rawW.x, y1: rawW.y, x2: rawW.x, y2: rawW.y });
+      } else if (keepoutShape === 'circle') {
+        dragRef.current = {
+          active: true,
+          mode: 'keepout-circle',
+          x: e.clientX,
+          y: e.clientY,
+          tx: view.tx,
+          ty: view.ty,
+          wx: rawW.x,
+          wy: rawW.y,
+          startEdits: {},
+          startRib: null,
+        };
+        setDraftPoly([rawW]);
+      } else {
+        dragRef.current = {
+          active: true,
+          mode: 'keepout-lasso',
+          x: e.clientX,
+          y: e.clientY,
+          tx: view.tx,
+          ty: view.ty,
+          wx: rawW.x,
+          wy: rawW.y,
+          startEdits: {},
+          startRib: null,
+        };
+        setDraftPoly([rawW]);
+      }
       return;
     }
 
@@ -1769,16 +1868,22 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     }
 
     if (e.button === 0 && tool === 'rib') {
+      // Remember if an existing rib sits under the cursor: quick click selects it, drag draws a new rib!
+      let clickedRib: ManualRib | null = null;
+      let bestRibD = Infinity;
+      for (const r of ribs) {
+        const tol = Math.max(5, r.width * 0.6 + 5 / view.scale);
+        const d = closestPointOnSegment(rawW.x, rawW.y, r.x1, r.y1, r.x2, r.y2).dist;
+        if (d <= tol && d < bestRibD) {
+          bestRibD = d;
+          clickedRib = r;
+        }
+      }
       const hit = findSnap(rawW);
       if (!hit) {
-        // Clicking an existing rib body when not on a snap point selects it for quick edit/delete!
-        for (const r of ribs) {
-          const tol = Math.max(4.5, r.width * 0.55 + 4 / view.scale);
-          if (closestPointOnSegment(rawW.x, rawW.y, r.x1, r.y1, r.x2, r.y2).dist <= tol) {
-            setSelectedIds([]);
-            onSelectLayer(r.id);
-            return;
-          }
+        if (clickedRib) {
+          setSelectedIds([]);
+          onSelectLayer(clickedRib.id);
         }
         return;
       }
@@ -1792,7 +1897,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         wx: hit.pt.x,
         wy: hit.pt.y,
         startEdits: {},
-        startRib: null,
+        startRib: clickedRib,
       };
       setDraftRib({ x1: hit.pt.x, y1: hit.pt.y, x2: hit.pt.x, y2: hit.pt.y, endValid: false });
     }
@@ -1887,7 +1992,10 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       } else if (dragRef.current.mode === 'keepout' || dragRef.current.mode === 'dense-rect') {
         setDraftBox({ x1: dragRef.current.wx, y1: dragRef.current.wy, x2: rawW.x, y2: rawW.y });
       } else if (
-        (dragRef.current.mode === 'dense-circle' || dragRef.current.mode === 'dense-lasso') &&
+        (dragRef.current.mode === 'dense-circle' ||
+          dragRef.current.mode === 'dense-lasso' ||
+          dragRef.current.mode === 'keepout-circle' ||
+          dragRef.current.mode === 'keepout-lasso') &&
         draftPoly
       ) {
         const last = draftPoly[draftPoly.length - 1];
@@ -1948,7 +2056,8 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
 
     if (tool === 'select' || tool === 'exclude') {
       for (const k of keepouts) {
-        if (pointInBox(rawW.x, rawW.y, k)) {
+        const pts = getKeepoutPoints(k);
+        if (pts.length >= 3 && pointInPolygon(rawW, pts)) {
           setHoveredZone({ kind: 'keepout', id: k.id });
           return;
         }
@@ -1980,9 +2089,20 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         setMarqueeBox(null);
       } else if (m === 'keepout' && draftBox) {
         if (Math.abs(draftBox.x2 - draftBox.x1) >= 3 && Math.abs(draftBox.y2 - draftBox.y1) >= 3) {
-          onAddKeepout(draftBox);
+          onAddKeepout({ ...draftBox, shape: 'rect' });
         }
         setDraftBox(null);
+      } else if (m === 'keepout-circle' && draftPoly) {
+        const poly = makeCapsulePolygonFromStroke(draftPoly, keepoutBrushRadius);
+        if (poly.length >= 3) {
+          onAddKeepout({ ...pointsBBox(poly), shape: 'circle', points: poly });
+        }
+        setDraftPoly(null);
+      } else if (m === 'keepout-lasso' && draftPoly) {
+        if (draftPoly.length >= 3) {
+          onAddKeepout({ ...pointsBBox(draftPoly), shape: 'lasso', points: draftPoly });
+        }
+        setDraftPoly(null);
       } else if (m === 'dense-rect' && draftBox) {
         if (Math.abs(draftBox.x2 - draftBox.x1) >= 8 && Math.abs(draftBox.y2 - draftBox.y1) >= 8) {
           onAddDenseZone({
@@ -2011,7 +2131,11 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       } else if (m === 'rib-end1' || m === 'rib-end2' || m === 'rib-move') {
         dragRef.current.startRib = null;
       } else if (m === 'rib' && draftRib) {
-        if (draftRib.endValid) {
+        const len = Math.hypot(draftRib.x2 - draftRib.x1, draftRib.y2 - draftRib.y1);
+        if (len < 4 && dragRef.current.startRib) {
+          setSelectedIds([]);
+          onSelectLayer(dragRef.current.startRib.id);
+        } else if (draftRib.endValid) {
           onAddRib({
             x1: draftRib.x1,
             y1: draftRib.y1,
@@ -2020,6 +2144,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             width: ribDrawWidth,
           });
         }
+        dragRef.current.startRib = null;
         setDraftRib(null);
       }
     }
@@ -2052,7 +2177,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           : tool === 'dense'
             ? 'Desenează o zonă unde vrei nervuri mai dese și celule mai mici'
             : tool === 'keepout'
-              ? 'Trage un dreptunghi care rămâne 100% solid (fără pocket-uri)'
+              ? 'Alege Pătrat, Brush sau Lasso pentru zone care rămân 100% solide'
               : 'Click direct pe o nervură, zonă sau pocket ca să-l ștergi imediat';
 
   return (
@@ -2128,7 +2253,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             title="Keep solid"
             shortcut="K"
             preview="keepout"
-            body="Trage un dreptunghi peste zonele care trebuie să rămână 100% pline (ex. sub cutie de viteze sau șuruburi)."
+            body="Alege Pătrat, Brush sau Lasso peste zonele care trebuie să rămână 100% pline (ex. sub cutie de viteze sau șuruburi)."
           >
             <button
               className={`vp-tool-pill pill-keepout ${tool === 'keepout' ? 'active' : ''}`}
@@ -2260,6 +2385,37 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
               />
               <span className="vp-subbar-val">+{densePct}%</span>
             </div>
+          </>
+        ) : tool === 'keepout' ? (
+          <>
+            <div className="vp-subbar-group">
+              <span className="vp-subbar-lbl">Formă:</span>
+              {(['rect', 'circle', 'lasso'] as DenseShape[]).map((sh) => (
+                <button
+                  key={sh}
+                  className={`vp-btn ${keepoutShape === sh ? 'active' : ''}`}
+                  onClick={() => setKeepoutShape(sh)}
+                >
+                  {sh === 'rect' ? 'Pătrat' : sh === 'circle' ? 'Brush' : 'Lasso'}
+                </button>
+              ))}
+            </div>
+            {keepoutShape === 'circle' && (
+              <div className="vp-subbar-group">
+                <span className="vp-subbar-lbl">Rază:</span>
+                <input
+                  type="range"
+                  className="vp-subbar-slider"
+                  min={8}
+                  max={60}
+                  step={2}
+                  value={keepoutBrushRadius}
+                  onChange={(e) => setKeepoutBrushRadius(parseFloat(e.target.value))}
+                />
+                <span className="vp-subbar-val">{keepoutBrushRadius} mm</span>
+              </div>
+            )}
+            <span className="vp-subbar-hint">{modeHint}</span>
           </>
         ) : (
           <span className="vp-mode-hint">{modeHint}</span>
