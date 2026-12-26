@@ -52,6 +52,8 @@ import { Canvas2D } from './components/Canvas2D';
 import { Viewer3D } from './components/Viewer3D';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import { HelpPanel } from './components/HelpPanel';
+import { LayersPanel } from './components/LayersPanel';
+import { RichTooltip } from './components/RichTooltip';
 import './App.css';
 
 type ViewMode = '2d' | '3d' | 'split';
@@ -392,6 +394,8 @@ export function App() {
     }
   });
   const [helpOpen, setHelpOpen] = useState<boolean>(false);
+  const [sidebarTab, setSidebarTab] = useState<'params' | 'layers'>('params');
+  const [activeLayerId, setActiveLayerId] = useState<string | null>(null);
 
   const [warningsDismissed, setWarningsDismissed] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -693,6 +697,7 @@ export function App() {
 
   const handleRemoveRib = (id: string) => {
     const curr = currentSnapRef.current;
+    if (activeLayerId === id) setActiveLayerId(null);
     commitSnapshot({
       activeTabId: curr.activeTabId,
       tabs: curr.tabs.map((t) =>
@@ -701,8 +706,68 @@ export function App() {
     });
   };
 
+  const handleUpdateRib = (rib: ManualRib, coalesce = false) => {
+    const curr = currentSnapRef.current;
+    commitSnapshot(
+      {
+        activeTabId: curr.activeTabId,
+        tabs: curr.tabs.map((t) =>
+          t.id === curr.activeTabId
+            ? { ...t, ribs: t.ribs.map((r) => (r.id === rib.id ? rib : r)) }
+            : t
+        ),
+      },
+      coalesce ? `rib:${rib.id}` : undefined
+    );
+  };
+
+  const handleUpdateDenseZone = (dz: DenseZone, coalesce = false) => {
+    const curr = currentSnapRef.current;
+    commitSnapshot(
+      {
+        activeTabId: curr.activeTabId,
+        tabs: curr.tabs.map((t) =>
+          t.id === curr.activeTabId
+            ? { ...t, denseZones: t.denseZones.map((d) => (d.id === dz.id ? dz : d)) }
+            : t
+        ),
+      },
+      coalesce ? `dz:${dz.id}` : undefined
+    );
+  };
+
+  const handleToggleKeepoutHidden = (id: string) => {
+    const curr = currentSnapRef.current;
+    commitSnapshot({
+      activeTabId: curr.activeTabId,
+      tabs: curr.tabs.map((t) =>
+        t.id === curr.activeTabId
+          ? {
+              ...t,
+              keepouts: t.keepouts.map((k) =>
+                k.id === id ? { ...k, hidden: !k.hidden } : k
+              ),
+            }
+          : t
+      ),
+    });
+  };
+
+  const handleRestoreExcluded = (id: string) => {
+    const curr = currentSnapRef.current;
+    commitSnapshot({
+      activeTabId: curr.activeTabId,
+      tabs: curr.tabs.map((t) =>
+        t.id === curr.activeTabId
+          ? { ...t, excludedIds: t.excludedIds.filter((ex) => ex !== id) }
+          : t
+      ),
+    });
+  };
+
   const handleRemoveKeepout = (id: string) => {
     const curr = currentSnapRef.current;
+    if (activeLayerId === id) setActiveLayerId(null);
     commitSnapshot({
       activeTabId: curr.activeTabId,
       tabs: curr.tabs.map((t) =>
@@ -715,6 +780,7 @@ export function App() {
 
   const handleRemoveDenseZone = (id: string) => {
     const curr = currentSnapRef.current;
+    if (activeLayerId === id) setActiveLayerId(null);
     commitSnapshot({
       activeTabId: curr.activeTabId,
       tabs: curr.tabs.map((t) =>
@@ -999,12 +1065,13 @@ export function App() {
   };
 
   const s = result.stats;
-  const hasManualEdits =
-    activeTab.keepouts.length > 0 ||
-    activeTab.excludedIds.length > 0 ||
-    activeTab.ribs.length > 0 ||
-    activeTab.denseZones.length > 0 ||
-    activeTab.pocketEdits.length > 0;
+  const layerCount =
+    activeTab.ribs.length +
+    activeTab.denseZones.length +
+    activeTab.keepouts.length +
+    activeTab.pocketEdits.length +
+    activeTab.excludedIds.length;
+  const hasManualEdits = layerCount > 0;
 
   if (isMobile) {
     const copyUrl = async () => {
@@ -1184,30 +1251,36 @@ export function App() {
 
           <span className="tb-sep" />
 
-          <button
-            className="btn"
-            onClick={handleExportSVG}
-            title="Descarcă imagine vector SVG 1:1 (pentru portofoliu sau laser)"
+          <RichTooltip
+            title="Export SVG 1:1"
+            preview="svg"
+            body="Descarcă desenul vector 1:1 în milimetri pentru portofoliu, laser sau verificare grafică."
           >
-            <FileImage size={14} strokeWidth={1.6} />
-            <span>Export SVG</span>
-          </button>
-          <button
-            className="btn"
-            onClick={handleExportDXF}
-            title="Descarcă DXF pentru tab-ul activ (OUTER, HOLES, POCKETS)"
+            <button className="btn" onClick={handleExportSVG}>
+              <FileImage size={14} strokeWidth={1.6} />
+              <span>Export SVG</span>
+            </button>
+          </RichTooltip>
+          <RichTooltip
+            title="Export DXF"
+            preview="dxf"
+            body="Descarcă fișierul DXF pe layere separate (OUTER, HOLES, POCKETS) gata pentru CNC / laser."
           >
-            <FileCode2 size={14} strokeWidth={1.6} />
-            <span>Export DXF</span>
-          </button>
-          <button
-            className="btn btn-primary"
-            onClick={handleExportSTL}
-            title="Descarcă STL binar în mm pentru tab-ul activ"
+            <button className="btn" onClick={handleExportDXF}>
+              <FileCode2 size={14} strokeWidth={1.6} />
+              <span>Export DXF</span>
+            </button>
+          </RichTooltip>
+          <RichTooltip
+            title="Export STL"
+            preview="stl"
+            body="Descarcă modelul 3D binar în milimetri (Through sau Blind) pentru printare 3D sau previzualizare."
           >
-            <Download size={14} strokeWidth={1.6} />
-            <span>Export STL</span>
-          </button>
+            <button className="btn btn-primary" onClick={handleExportSTL}>
+              <Download size={14} strokeWidth={1.6} />
+              <span>Export STL</span>
+            </button>
+          </RichTooltip>
         </div>
       </header>
 
@@ -1224,6 +1297,7 @@ export function App() {
                 className={`doc-tab ${tab.id === activeTab.id ? 'active' : ''}`}
                 onClick={() => {
                   setActiveTabId(tab.id);
+                  setActiveLayerId(null);
                   setErrorMsg(null);
                 }}
                 title={
@@ -1292,17 +1366,23 @@ export function App() {
               <span>Aplică pe toate</span>
             </button>
           )}
-          <button
-            className={`sync-toggle ${syncAll ? 'active' : ''}`}
-            onClick={() => setSyncAll((v) => !v)}
+          <RichTooltip
+            title="Sincronizare tab-uri"
+            preview="sync"
+            body="Când e activ (Toate), orice modificare de parametri se aplică simultan pe toate plăcile deschise."
           >
-            {syncAll ? (
-              <Link2 size={12} strokeWidth={1.8} />
-            ) : (
-              <Unlink2 size={12} strokeWidth={1.6} />
-            )}
-            <span>{syncAll ? `Toate (${tabs.length})` : 'Individual'}</span>
-          </button>
+            <button
+              className={`sync-toggle ${syncAll ? 'active' : ''}`}
+              onClick={() => setSyncAll((v) => !v)}
+            >
+              {syncAll ? (
+                <Link2 size={12} strokeWidth={1.8} />
+              ) : (
+                <Unlink2 size={12} strokeWidth={1.6} />
+              )}
+              <span>{syncAll ? `Toate (${tabs.length})` : 'Individual'}</span>
+            </button>
+          </RichTooltip>
 
           {tabs.length > 1 && (
             <>
@@ -1335,17 +1415,62 @@ export function App() {
           style={{ width: `${sidebarWidth}px` }}
           data-tour="inspector"
         >
-          <div className="inspector-titlebar">
-            <span>Parametri</span>
+          <div className="sidebar-tabs" role="tablist" aria-label="Inspector">
             <button
-              className="reset-link"
-              onClick={handleResetParams}
-              title="Resetează parametrii"
+              role="tab"
+              aria-selected={sidebarTab === 'params'}
+              className={`sidebar-tab ${sidebarTab === 'params' ? 'active' : ''}`}
+              onClick={() => setSidebarTab('params')}
             >
-              <RotateCcw size={11} strokeWidth={1.6} />
-              <span>Reset</span>
+              Parametri
+            </button>
+            <button
+              role="tab"
+              aria-selected={sidebarTab === 'layers'}
+              className={`sidebar-tab ${sidebarTab === 'layers' ? 'active' : ''}`}
+              onClick={() => setSidebarTab('layers')}
+            >
+              <span>Layers</span>
+              {layerCount > 0 && <span className="layers-badge">{layerCount}</span>}
             </button>
           </div>
+
+          {sidebarTab === 'layers' ? (
+            <LayersPanel
+              ribs={activeTab.ribs}
+              denseZones={activeTab.denseZones}
+              keepouts={activeTab.keepouts}
+              pocketEdits={activeTab.pocketEdits}
+              excludedIds={activeTab.excludedIds}
+              activeLayerId={activeLayerId}
+              onSelectLayer={setActiveLayerId}
+              onUpdateRib={handleUpdateRib}
+              onUpdateDenseZone={handleUpdateDenseZone}
+              onToggleKeepoutHidden={handleToggleKeepoutHidden}
+              onRemoveRib={handleRemoveRib}
+              onRemoveDenseZone={handleRemoveDenseZone}
+              onRemoveKeepout={handleRemoveKeepout}
+              onUpsertPocketEdits={handleUpsertPocketEdits}
+              onResetPocketEdits={handleResetPocketEdits}
+              onRestoreExcluded={handleRestoreExcluded}
+              onClearAll={() => {
+                setActiveLayerId(null);
+                handleClearManualEdits();
+              }}
+            />
+          ) : (
+            <>
+              <div className="inspector-titlebar">
+                <span>Setări placă</span>
+                <button
+                  className="reset-link"
+                  onClick={handleResetParams}
+                  title="Resetează parametrii"
+                >
+                  <RotateCcw size={11} strokeWidth={1.6} />
+                  <span>Reset</span>
+                </button>
+              </div>
 
           {tabs.length > 1 && (
             <div className={`scope-box ${syncAll ? 'syncing' : ''}`}>
@@ -1703,6 +1828,8 @@ export function App() {
               <span>{activeMaterial.densityGcm3.toFixed(2)} g/cm³</span>
             </div>
           </div>
+            </>
+          )}
         </aside>
 
         <div
@@ -1751,6 +1878,7 @@ export function App() {
                 ribs={activeTab.ribs}
                 denseZones={activeTab.denseZones}
                 pocketEdits={activeTab.pocketEdits}
+                activeLayerId={activeLayerId}
                 onAddKeepout={handleAddKeepout}
                 onAddRib={handleAddRib}
                 onAddDenseZone={handleAddDenseZone}

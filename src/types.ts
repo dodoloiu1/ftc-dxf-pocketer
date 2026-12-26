@@ -230,6 +230,7 @@ export interface KeepoutBox {
   y1: number;
   x2: number;
   y2: number;
+  hidden?: boolean;
 }
 
 export interface ManualRib {
@@ -239,6 +240,7 @@ export interface ManualRib {
   x2: number;
   y2: number;
   width: number; // mm
+  hidden?: boolean;
 }
 
 export type DenseShape = 'rect' | 'circle' | 'lasso';
@@ -248,6 +250,7 @@ export interface DenseZone {
   shape: DenseShape;
   points: Pt[]; // closed polygon in world mm (works uniformly for rect, circle, and lasso!)
   densityPct: number; // +10 .. +250 (% denser: thicker ribs & smaller cells)
+  hidden?: boolean;
   // Legacy optional fields kept for migrating existing localStorage v2 tabs
   x1?: number;
   y1?: number;

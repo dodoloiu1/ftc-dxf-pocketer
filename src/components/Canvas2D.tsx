@@ -28,6 +28,7 @@ import type {
   Pt,
 } from '../types';
 import { circleLoop, pointInPolygon } from '../geometry/math';
+import { RichTooltip } from './RichTooltip';
 
 interface Canvas2DProps {
   part: ParsedPart;
@@ -41,6 +42,7 @@ interface Canvas2DProps {
   ribs: ManualRib[];
   denseZones: DenseZone[];
   pocketEdits: PocketEdit[];
+  activeLayerId: string | null;
   onAddKeepout: (box: Omit<KeepoutBox, 'id'>) => void;
   onAddRib: (rib: Omit<ManualRib, 'id'>) => void;
   onAddDenseZone: (zone: Omit<DenseZone, 'id'>) => void;
@@ -227,6 +229,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   ribs,
   denseZones,
   pocketEdits,
+  activeLayerId,
   onAddKeepout,
   onAddRib,
   onAddDenseZone,
@@ -255,10 +258,15 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     excluded: boolean;
   } | null>(null);
 
-  // Contextual settings for Dense tool
+  // Contextual settings for Dense & Rib tools
   const [denseShape, setDenseShape] = useState<DenseShape>('rect');
   const [densePct, setDensePct] = useState<number>(60);
   const [brushRadius, setBrushRadius] = useState<number>(24);
+  const [ribDrawWidth, setRibDrawWidth] = useState<number>(params.ribWidth);
+
+  useEffect(() => {
+    setRibDrawWidth(params.ribWidth);
+  }, [params.ribWidth]);
 
   // Live drawing drafts
   const [draftBox, setDraftBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -494,11 +502,16 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       let best: SnapHit | null = null;
       let bestD = pointTol;
 
-      // Priority pass 1: exact structural points (holes, corners, pocket centers, mids)
+      // Priority pass 1: exact structural points (holes, corners, intersect, pocket centers, mids)
+      // Give pocket-vertex a lower priority so it never steals a snap from pocket-center/hole/corner
+      const primaryKinds = new Set<SnapKind>(['hole', 'corner', 'intersect', 'pocket-center', 'mid']);
       for (const sp of snapPoints) {
         const d = Math.hypot(w.x - sp.pt.x, w.y - sp.pt.y);
-        if (d < bestD) {
-          bestD = d;
+        if (d >= pointTol) continue;
+        const isPrimary = primaryKinds.has(sp.kind);
+        const effD = isPrimary ? d * 0.72 : d;
+        if (effD < bestD) {
+          bestD = effD;
           best = sp;
         }
       }
@@ -730,10 +743,13 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     for (const dz of denseZones) {
       const pts = getDensePoints(dz);
       if (pts.length < 3) continue;
+      ctx.save();
+      ctx.globalAlpha = dz.hidden ? 0.25 : 1;
       ctx.beginPath();
       traceLoop(ctx, pts);
       ctx.fillStyle = colors.denseFill;
       ctx.fill();
+      ctx.restore();
     }
 
     // 3. Safe zone overlay
@@ -854,49 +870,58 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
 
     // 7. Keepout boxes
     for (const k of keepouts) {
+      const isAct = activeLayerId === k.id;
       const x = Math.min(k.x1, k.x2);
       const y = Math.min(k.y1, k.y2);
       const w = Math.abs(k.x2 - k.x1);
       const h = Math.abs(k.y2 - k.y1);
+      ctx.save();
+      ctx.globalAlpha = k.hidden ? 0.28 : 1;
       ctx.fillStyle = colors.keepoutFill;
       ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = colors.keepoutStroke;
-      ctx.lineWidth = 1.4 / scale;
-      ctx.setLineDash([5 / scale, 3 / scale]);
+      ctx.strokeStyle = isAct ? '#ffffff' : colors.keepoutStroke;
+      ctx.lineWidth = (isAct ? 2.4 : 1.4) / scale;
+      ctx.setLineDash(isAct ? [] : [5 / scale, 3 / scale]);
       ctx.strokeRect(x, y, w, h);
-      ctx.setLineDash([]);
+      ctx.restore();
     }
 
     // 8. Dense zone outlines
     for (const dz of denseZones) {
       const pts = getDensePoints(dz);
       if (pts.length < 3) continue;
+      const isAct = activeLayerId === dz.id;
+      ctx.save();
+      ctx.globalAlpha = dz.hidden ? 0.28 : 1;
       ctx.beginPath();
       traceLoop(ctx, pts);
-      ctx.strokeStyle = colors.denseStroke;
-      ctx.lineWidth = 1.4 / scale;
-      ctx.setLineDash([6 / scale, 3 / scale]);
+      ctx.strokeStyle = isAct ? '#ffffff' : colors.denseStroke;
+      ctx.lineWidth = (isAct ? 2.4 : 1.4) / scale;
+      ctx.setLineDash(isAct ? [] : [6 / scale, 3 / scale]);
       ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.restore();
     }
 
-    // 9. Manual rib centerlines
+    // 9. Manual rib centerlines (bright highlight if selected in Layers!)
     for (const r of ribs) {
-      ctx.strokeStyle = colors.ribLine;
-      ctx.lineWidth = 1.4 / scale;
+      const isAct = activeLayerId === r.id;
+      ctx.strokeStyle = isAct ? '#ffffff' : colors.ribLine;
+      ctx.lineWidth = (isAct ? 2.6 : 1.4) / scale;
+      ctx.globalAlpha = r.hidden ? 0.3 : 1;
       ctx.setLineDash([4 / scale, 3 / scale]);
       ctx.beginPath();
       ctx.moveTo(r.x1, r.y1);
       ctx.lineTo(r.x2, r.y2);
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
     }
 
     // Draft rib preview (green/orange when valid snapped, red when floating!)
     if (draftRib) {
       ctx.save();
       ctx.strokeStyle = draftRib.endValid ? colors.ribDraft : colors.ribBad;
-      ctx.lineWidth = params.ribWidth;
+      ctx.lineWidth = ribDrawWidth;
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(draftRib.x1, draftRib.y1);
@@ -959,6 +984,20 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       ctx.setLineDash([]);
     }
 
+    // Subtle target dots on pocket centers & holes while Rib tool is active
+    if (tool === 'rib') {
+      ctx.save();
+      const dotR = 2.4 / scale;
+      ctx.fillStyle = isDark ? 'rgba(52, 211, 153, 0.42)' : 'rgba(5, 150, 105, 0.45)';
+      for (const sp of snapPoints) {
+        if (sp.kind !== 'pocket-center' && sp.kind !== 'hole') continue;
+        ctx.beginPath();
+        ctx.arc(sp.pt.x, sp.pt.y, dotR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
     // Distinct magnetic snap marker for Rib tool
     if (tool === 'rib' && snapHit) {
       const s = 6 / scale;
@@ -1016,20 +1055,26 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       const maxY = Math.max(...pts.map((p) => p.y));
       const sx = tx + minX * scale + 4;
       const sy = ty - maxY * scale + 4;
-      const txt = `+${getDensePct(dz)}%`;
+      const txt = `+${getDensePct(dz)}%${dz.hidden ? ' (ascuns)' : ''}`;
       const tw = ctx.measureText(txt).width + 8;
+      ctx.globalAlpha = dz.hidden ? 0.45 : 1;
       ctx.fillStyle = colors.bg;
       ctx.fillRect(sx - 2, sy - 1, tw, 13);
-      ctx.fillStyle = colors.denseStroke;
+      ctx.fillStyle = activeLayerId === dz.id ? '#ffffff' : colors.denseStroke;
       ctx.fillText(txt, sx + 2, sy + 1);
+      ctx.globalAlpha = 1;
     }
     for (const k of keepouts) {
       const sx = tx + Math.min(k.x1, k.x2) * scale + 4;
       const sy = ty - Math.max(k.y1, k.y2) * scale + 4;
+      const txt = k.hidden ? 'SOLID (ascuns)' : 'SOLID';
+      const tw = ctx.measureText(txt).width + 6;
+      ctx.globalAlpha = k.hidden ? 0.45 : 1;
       ctx.fillStyle = colors.bg;
-      ctx.fillRect(sx - 2, sy - 1, 36, 13);
-      ctx.fillStyle = colors.keepoutStroke;
-      ctx.fillText('SOLID', sx, sy + 1);
+      ctx.fillRect(sx - 2, sy - 1, tw, 13);
+      ctx.fillStyle = activeLayerId === k.id ? '#ffffff' : colors.keepoutStroke;
+      ctx.fillText(txt, sx, sy + 1);
+      ctx.globalAlpha = 1;
     }
 
     // Snap label beside cursor
@@ -1135,6 +1180,8 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     result,
     params.mode,
     params.ribWidth,
+    ribDrawWidth,
+    activeLayerId,
     view,
     size,
     showGrid,
@@ -1152,6 +1199,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     draftPoly,
     draftRib,
     snapHit,
+    snapPoints,
     tool,
     denseShape,
     densePct,
@@ -1487,7 +1535,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             y1: draftRib.y1,
             x2: draftRib.x2,
             y2: draftRib.y2,
-            width: params.ribWidth,
+            width: ribDrawWidth,
           });
         }
         setDraftRib(null);
@@ -1516,54 +1564,90 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           <span className="vp-title" style={{ marginRight: 6 }}>
             2D
           </span>
-          <button
-            className={`vp-btn ${tool === 'pan' ? 'active' : ''}`}
-            onClick={() => onToolChange('pan')}
-            title="Navigare / Pan (V)"
+          <RichTooltip
+            title="Pan / Navigare"
+            shortcut="V"
+            preview="pan"
+            body="Trage cu mouse-ul ca să muți placa în 2D. Scroll mărește sau micșorează în jurul cursorului."
           >
-            <Hand size={12} strokeWidth={1.6} />
-            <span>Pan</span>
-          </button>
-          <button
-            className={`vp-btn ${tool === 'select' ? 'active' : ''}`}
-            onClick={() => onToolChange('select')}
-            title="Selectează un pocket pentru scară / mutare (S)"
+            <button
+              className={`vp-btn ${tool === 'pan' ? 'active' : ''}`}
+              onClick={() => onToolChange('pan')}
+            >
+              <Hand size={12} strokeWidth={1.6} />
+              <span>Pan</span>
+            </button>
+          </RichTooltip>
+          <RichTooltip
+            title="Selectează pocket-uri"
+            shortcut="S"
+            preview="select"
+            body="Click pe un pocket, Shift+Click sau trage pe spațiu gol ca să selectezi mai multe. Le poți muta și scala împreună sau separat."
           >
-            <MousePointer2 size={12} strokeWidth={1.6} />
-            <span>Selectează</span>
-          </button>
-          <button
-            className={`vp-btn ${tool === 'exclude' ? 'active' : ''}`}
-            onClick={() => onToolChange('exclude')}
-            title="Click pe pocket / nervură / zonă pentru a șterge sau restaura (X)"
+            <button
+              className={`vp-btn ${tool === 'select' ? 'active' : ''}`}
+              onClick={() => onToolChange('select')}
+            >
+              <MousePointer2 size={12} strokeWidth={1.6} />
+              <span>Selectează</span>
+            </button>
+          </RichTooltip>
+          <RichTooltip
+            title="Radieră universală"
+            shortcut="X"
+            preview="exclude"
+            body="Click pe un pocket ca să-l păstrezi solid (sau restaurezi), ori click pe o nervură / zonă ca să o ștergi."
           >
-            <Eraser size={12} strokeWidth={1.6} />
-            <span>Elimină</span>
-          </button>
-          <button
-            className={`vp-btn ${tool === 'keepout' ? 'active' : ''}`}
-            onClick={() => onToolChange('keepout')}
-            title="Keep solid: zonă fără pocket-uri (K)"
+            <button
+              className={`vp-btn ${tool === 'exclude' ? 'active' : ''}`}
+              onClick={() => onToolChange('exclude')}
+            >
+              <Eraser size={12} strokeWidth={1.6} />
+              <span>Elimină</span>
+            </button>
+          </RichTooltip>
+          <RichTooltip
+            title="Keep solid"
+            shortcut="K"
+            preview="keepout"
+            body="Trage un dreptunghi peste zonele care trebuie să rămână 100% pline (ex. sub cutie de viteze sau șuruburi)."
           >
-            <SquarePlus size={12} strokeWidth={1.6} />
-            <span>Keep solid</span>
-          </button>
-          <button
-            className={`vp-btn ${tool === 'rib' ? 'active' : ''}`}
-            onClick={() => onToolChange('rib')}
-            title="Nervură ancorată (snap obligatoriu pe găuri, colțuri, mijloc pocket/latură) (R)"
+            <button
+              className={`vp-btn ${tool === 'keepout' ? 'active' : ''}`}
+              onClick={() => onToolChange('keepout')}
+            >
+              <SquarePlus size={12} strokeWidth={1.6} />
+              <span>Keep solid</span>
+            </button>
+          </RichTooltip>
+          <RichTooltip
+            title="Nervură manuală"
+            shortcut="R"
+            preview="rib"
+            body="Trage o nervură între două puncte ancorate (găuri, colțuri, centru pocket sau intersecții). Editezi grosimea după desenare din tab-ul Layers."
           >
-            <Slash size={12} strokeWidth={1.8} />
-            <span>Nervură</span>
-          </button>
-          <button
-            className={`vp-btn ${tool === 'dense' ? 'active' : ''}`}
-            onClick={() => onToolChange('dense')}
-            title="Zonă cu densitate crescută: Pătrat, Cerc (Brush) sau Lasso (D)"
+            <button
+              className={`vp-btn ${tool === 'rib' ? 'active' : ''}`}
+              onClick={() => onToolChange('rib')}
+            >
+              <Slash size={12} strokeWidth={1.8} />
+              <span>Nervură</span>
+            </button>
+          </RichTooltip>
+          <RichTooltip
+            title="Zonă de Densitate"
+            shortcut="D"
+            preview="dense"
+            body="Alege Pătrat, Cerc (Brush) sau Lasso și crește procentual densitatea nervurilor și celulelor în zona desenată."
           >
-            <Zap size={12} strokeWidth={1.6} />
-            <span>Densitate</span>
-          </button>
+            <button
+              className={`vp-btn ${tool === 'dense' ? 'active' : ''}`}
+              onClick={() => onToolChange('dense')}
+            >
+              <Zap size={12} strokeWidth={1.6} />
+              <span>Densitate</span>
+            </button>
+          </RichTooltip>
           {hasManualEdits && (
             <button
               className="vp-btn vp-btn-danger"
@@ -1605,6 +1689,28 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Contextual sub-bar for Nervură (width selector + snap rule hint) */}
+      {tool === 'rib' && (
+        <div className="vp-subbar">
+          <div className="vp-subbar-group">
+            <span>Grosime nervură:</span>
+            <input
+              type="range"
+              className="vp-subbar-slider"
+              min={1.5}
+              max={20}
+              step={0.5}
+              value={ribDrawWidth}
+              onChange={(e) => setRibDrawWidth(parseFloat(e.target.value))}
+            />
+            <span className="vp-subbar-val">{ribDrawWidth.toFixed(1)} mm</span>
+          </div>
+          <span className="vp-subbar-hint">
+            Snap pe găuri, colțuri, centru pocket și intersecții · editează ulterior din <strong>Layers</strong>
+          </span>
+        </div>
+      )}
 
       {/* Contextual sub-bar for Densitate (Brush / Lasso / Square + %) */}
       {tool === 'dense' && (
@@ -1652,20 +1758,20 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         </div>
       )}
 
-      {/* Contextual sub-bar for Selectează (Multi-select, Individual/Group Scale & Move) */}
+      {/* Contextual sub-bar for Selectează (clear, readable labeled groups!) */}
       {tool === 'select' && (
-        <div className="vp-subbar">
+        <div className="vp-subbar vp-subbar-wrap">
           {!primaryEdit ? (
             <span>
-              Click pe pocket · <strong>Shift+Click</strong> sau trage pe gol pentru selecție multiplă
+              <strong>Pas 1:</strong> Click pe un pocket · <strong>Shift+Click</strong> sau trage un chenar pe gol pentru mai multe · <strong>Pas 2:</strong> Mută sau ajustează scara
             </span>
           ) : (
             <>
-              <span className="vp-subbar-val" style={{ minWidth: 'auto' }}>
-                {selectedIds.length} {selectedIds.length === 1 ? 'selectat' : 'selectate'}
+              <span className="vp-subbar-badge">
+                {selectedIds.length} {selectedIds.length === 1 ? 'pocket' : 'pocket-uri'}
               </span>
               <div className="vp-subbar-group">
-                <span>Scară:</span>
+                <span>Scară</span>
                 <input
                   type="range"
                   className="vp-subbar-slider"
@@ -1681,36 +1787,38 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
               </div>
               {selectedIds.length > 1 && (
                 <div className="vp-subbar-group">
+                  <span className="vp-subbar-lbl">Mod scară:</span>
                   <button
                     className={`vp-btn ${scaleMode === 'individual' ? 'active' : ''}`}
                     onClick={() => applySelectionScaleMode('individual')}
-                    title="Fiecare pocket se scalează pe propriul centru"
+                    title="Fiecare pocket se micșorează pe propriul centru"
                   >
-                    Individual
+                    Fiecare separat
                   </button>
                   <button
                     className={`vp-btn ${scaleMode === 'group' ? 'active' : ''}`}
                     onClick={() => applySelectionScaleMode('group')}
-                    title="Toate pocket-urile selectate se scalează împreună ca un singur obiect"
+                    title="Tot grupul se scalează ca un singur obiect"
                   >
-                    Împreună
+                    Ca 1 obiect
                   </button>
                 </div>
               )}
               <div className="vp-subbar-group">
+                <span className="vp-subbar-lbl">Vecini:</span>
                 <button
                   className={`vp-btn ${!primaryEdit.affectNeighbors ? 'active' : ''}`}
                   onClick={() => applySelectionAffect(false)}
-                  title="Restul pocket-urilor rămân neschimbate"
+                  title="Pocket-urile vecine nu se modifică"
                 >
-                  Independent
+                  Neschimbați
                 </button>
                 <button
                   className={`vp-btn ${primaryEdit.affectNeighbors ? 'active' : ''}`}
                   onClick={() => applySelectionAffect(true)}
-                  title="Vecinii se adaptează păstrând lățimea nervurilor"
+                  title="Pocket-urile vecine se recalculează păstrând nervurile"
                 >
-                  Afectează vecinii
+                  Împinge
                 </button>
               </div>
               <div className="vp-subbar-group" style={{ marginLeft: 'auto' }}>

@@ -598,10 +598,10 @@ export function computePockets(
     params.mode === 'through'
       ? thickness
       : Math.max(0.1, Math.min(params.pocketDepth, thickness - 0.1));
-  const keepouts = extras.keepouts ?? [];
+  const keepouts = (extras.keepouts ?? []).filter((k) => !k.hidden);
   const excludedSet = new Set(extras.excludedIds ?? []);
-  const manualRibs = extras.ribs ?? [];
-  const rawDenseZones = extras.denseZones ?? [];
+  const manualRibs = (extras.ribs ?? []).filter((r) => !r.hidden);
+  const rawDenseZones = (extras.denseZones ?? []).filter((d) => !d.hidden);
   const validDenseZones = rawDenseZones
     .map((d) => ({ zone: d, path: denseZoneToCPath(d), pct: getDensePct(d) }))
     .filter((item): item is { zone: DenseZone; path: CPath; pct: number } => item.path !== null);

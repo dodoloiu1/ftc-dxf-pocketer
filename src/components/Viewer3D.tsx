@@ -9,6 +9,7 @@ import {
   type PocketResult,
 } from '../types';
 import { buildPocketed3DGroup } from '../geometry/exporters';
+import { RichTooltip } from './RichTooltip';
 
 interface Viewer3DProps {
   part: ParsedPart;
@@ -259,13 +260,18 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
             <Box size={12} strokeWidth={1.6} />
             <span>Wireframe</span>
           </button>
-          <button
-            className="vp-btn"
-            onClick={setTopView}
-            title="Vedere de sus (Top view)"
+          <RichTooltip
+            title="Vedere de sus (Top)"
+            preview="topview"
+            body="Aliniază camera 3D perpendicular deasupra plăcii pentru inspecție rapidă a pocket-urilor."
           >
-            <span>Top</span>
-          </button>
+            <button
+              className="vp-btn"
+              onClick={setTopView}
+            >
+              <span>Top</span>
+            </button>
+          </RichTooltip>
           <button className="vp-btn" onClick={resetCamera} title="Resetează camera 3D">
             <Maximize2 size={12} strokeWidth={1.6} />
             <span>Reset 3D</span>
