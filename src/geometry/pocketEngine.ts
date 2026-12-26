@@ -730,14 +730,24 @@ export function computePockets(
     if (p.pattern === 'topology') {
       const loops = extras.topoVoidLoops ?? [];
       if (loops.length === 0) return [];
-      const topoPaths: CPaths = [];
+      // Preserve exact even-odd nesting polarity so solid islands inside void contours
+      // are NEVER inverted into giant cutouts!
+      const rawPaths: CPaths = [];
       for (const l of loops) {
-        const cp = cleanPolygonToCPath(l);
-        if (cp) topoPaths.push(cp);
+        if (l.length >= 3) rawPaths.push(toCPath(l));
       }
-      if (topoPaths.length === 0) return [];
-      const unionVoid = booleanPaths(topoPaths, [], ClipperLib.ClipType.ctUnion);
-      return booleanExPolygons(safeRegion, unionVoid, ClipperLib.ClipType.ctIntersection);
+      if (rawPaths.length === 0) return [];
+      const c = new ClipperLib.Clipper();
+      c.AddPaths(rawPaths, ClipperLib.PolyType.ptSubject, true);
+      const voidPaths: CPaths = [];
+      c.Execute(
+        ClipperLib.ClipType.ctUnion,
+        voidPaths,
+        ClipperLib.PolyFillType.pftEvenOdd,
+        ClipperLib.PolyFillType.pftEvenOdd
+      );
+      if (voidPaths.length === 0) return [];
+      return booleanExPolygons(safeRegion, voidPaths, ClipperLib.ClipType.ctIntersection);
     }
     if (p.pattern === 'truss') {
       const trussCells = generateAdaptiveTrussCells(part, p);
@@ -947,11 +957,107 @@ export function computePockets(
   }
 
   // Compute EXACT remaining top-face solid via Clipper boolean difference
-  const solidAfterEx = booleanExPolygons(
+  let solidAfterEx = booleanExPolygons(
     originalSolidPaths,
     acceptedPocketPaths,
     ClipperLib.ClipType.ctDifference
   );
+
+  // In Topology Opt + Through mode, automatically connect any floating hole bosses
+  // (e.g. unloaded or weakly-linked mounting holes sliced off by thresholding/fillet)
+  // straight to the nearest main solid body with a smoothly filleted structural rib!
+  if (params.pattern === 'topology' && params.mode === 'through' && solidAfterEx.length > part.regions.length) {
+    const sortedEx = [...solidAfterEx].sort(
+      (a, b) => exPolygonAreaMm2(b) - exPolygonAreaMm2(a)
+    );
+    const mainBodies = sortedEx.slice(0, part.regions.length);
+    const detachedIslands = sortedEx.slice(part.regions.length);
+    const bridgeW = Math.max(6.5, filletR * 2.1, Math.min(12, wallMargin * 0.9));
+
+    const autoBridges: ManualRib[] = [];
+    const mainPts: Pt[] = [];
+    for (const mb of mainBodies) {
+      const mLoop = fromCPath(mb.outer);
+      const step = Math.max(1, Math.floor(mLoop.length / 180));
+      for (let i = 0; i < mLoop.length; i += step) mainPts.push(mLoop[i]);
+      for (const h of mb.holes) {
+        const hl = fromCPath(h);
+        const hStep = Math.max(1, Math.floor(hl.length / 90));
+        for (let i = 0; i < hl.length; i += hStep) mainPts.push(hl[i]);
+      }
+    }
+
+    for (let idx = 0; idx < detachedIslands.length; idx++) {
+      const islLoop = fromCPath(detachedIslands[idx].outer);
+      let bestA = islLoop[0];
+      let bestB = mainPts[0];
+      let bestD2 = Infinity;
+      const iStep = Math.max(1, Math.floor(islLoop.length / 48));
+      for (let i = 0; i < islLoop.length; i += iStep) {
+        const a = islLoop[i];
+        for (let j = 0; j < mainPts.length; j++) {
+          const b = mainPts[j];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestA = a;
+            bestB = b;
+          }
+        }
+      }
+      if (bestA && bestB && Number.isFinite(bestD2)) {
+        // Extend slightly inward into both solid bodies for seamless boolean union
+        const vx = bestB.x - bestA.x;
+        const vy = bestB.y - bestA.y;
+        const vl = Math.hypot(vx, vy) || 1;
+        const pad = Math.min(2.0, bridgeW * 0.35);
+        autoBridges.push({
+          id: `auto_br_${idx}`,
+          x1: bestA.x - (vx / vl) * pad,
+          y1: bestA.y - (vy / vl) * pad,
+          x2: bestB.x + (vx / vl) * pad,
+          y2: bestB.y + (vy / vl) * pad,
+          width: bridgeW,
+        });
+      }
+    }
+
+    if (autoBridges.length > 0) {
+      const bridgePaths = buildRibPaths(autoBridges);
+      const bridgedRaw = booleanPaths(
+        acceptedPocketPaths,
+        bridgePaths,
+        ClipperLib.ClipType.ctDifference
+      );
+      const bridgedEx = pathsToExPolygons(applyCornerFilletEx(pathsToExPolygons(bridgedRaw), filletR));
+      const rebuiltPockets: PocketPolygon[] = [];
+      const rebuiltPaths: CPaths = [];
+      for (const ex of bridgedEx) {
+        const a = exPolygonAreaMm2(ex);
+        if (a < Math.max(12, minArea * 0.5)) continue;
+        const outer = cleanLoop(ex.outer, true);
+        if (!outer) continue;
+        const islands = ex.holes
+          .map((h) => cleanLoop(h, false))
+          .filter((l): l is Loop => l !== null && absArea(l) > 0.5);
+        rebuiltPockets.push({ id: makePocketKey(outer), areaMm2: a, outer, islands });
+        rebuiltPaths.push(toCPath(outer));
+        for (const isl of islands) rebuiltPaths.push(toCPath(isl));
+      }
+      if (rebuiltPockets.length > 0) {
+        finalPockets = rebuiltPockets;
+        acceptedPocketPaths.length = 0;
+        acceptedPocketPaths.push(...rebuiltPaths);
+        solidAfterEx = booleanExPolygons(
+          originalSolidPaths,
+          acceptedPocketPaths,
+          ClipperLib.ClipType.ctDifference
+        );
+      }
+    }
+  }
 
   const solidAfter: PartRegion[] = [];
   let finalTopAreaMm2 = 0;

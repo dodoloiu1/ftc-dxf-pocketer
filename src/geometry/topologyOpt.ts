@@ -19,7 +19,7 @@ import type {
   TopoConfig,
   TopoResultData,
 } from '../types';
-import { absArea, ensureCCW, pointInPolygon } from './math';
+import { absArea, pointInPolygon } from './math';
 
 export interface TopoInput {
   key: string;
@@ -411,9 +411,9 @@ function extractVoidLoops(
         }
         curLoop = next;
       }
-      const ccw = ensureCCW(curLoop);
-      if (absArea(ccw) >= dx * dx * 0.6) {
-        rawLoops.push(ccw);
+      // Preserve exact Marching Squares winding! (Outer void contours vs inner solid islands)
+      if (absArea(curLoop) >= dx * dx * 0.6) {
+        rawLoops.push(curLoop);
       }
     }
   }
