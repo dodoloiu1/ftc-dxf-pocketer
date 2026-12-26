@@ -63,7 +63,15 @@ interface ViewState {
   ty: number;
 }
 
-type SnapKind = 'hole' | 'corner' | 'pocket-edge-mid' | 'pocket-vertex' | 'mid' | 'edge' | 'intersect';
+type SnapKind =
+  | 'hole'
+  | 'corner'
+  | 'junction'
+  | 'pocket-edge-mid'
+  | 'pocket-vertex'
+  | 'mid'
+  | 'edge'
+  | 'intersect';
 
 /**
  * Merge consecutive nearly-collinear segments of a closed pocket loop into clean
@@ -511,7 +519,10 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         label: 'Mijloc nervură',
       });
     }
-    for (const pk of result.pockets) {
+    const virtualCorners: Array<{ pt: Pt; pi: number }> = [];
+    const maxCornerExt = Math.max(14, params.filletRadius * 4);
+    for (let pi = 0; pi < result.pockets.length; pi++) {
+      const pk = result.pockets[pi];
       // Extract true straight pocket edges (ignoring rounded fillet arcs)
       const straightRuns = extractStraightEdgeRuns(pk.outer, 6, 5);
       for (const run of straightRuns) {
@@ -530,26 +541,77 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           });
         }
       }
-      // Sample prominent vertices of pocket
+      // Sample prominent vertices of pocket (low-priority fallback snap)
       const step = Math.max(1, Math.floor(pk.outer.length / 8));
       for (let i = 0; i < pk.outer.length; i += step) {
         list.push({ pt: pk.outer[i], kind: 'pocket-vertex', label: 'Vârf pocket' });
       }
-      // Virtual sharp-corner intersections of straight pocket walls (where truss edges meet past fillets!)
-      const longSegs = straightRuns.filter((r) => r.len >= 8);
-      for (let i = 0; i < longSegs.length; i++) {
-        for (let j = i + 1; j < longSegs.length; j++) {
-          const hit = lineLineIntersectBounded(
-            longSegs[i].a,
-            longSegs[i].b,
-            longSegs[j].a,
-            longSegs[j].b,
-            14
-          );
+      // Collect virtual sharp corners of adjacent straight walls so we can cluster
+      // them into true solid junction nodes shared by multiple pockets.
+      const longSegs = straightRuns.filter((r) => r.len >= 6);
+      if (longSegs.length >= 2) {
+        for (let i = 0; i < longSegs.length; i++) {
+          const rA = longSegs[i];
+          const rB = longSegs[(i + 1) % longSegs.length];
+          const hit = lineLineIntersectBounded(rA.a, rA.b, rB.a, rB.b, maxCornerExt);
           if (hit) {
-            list.push({ pt: hit, kind: 'intersect', label: 'Intersecție' });
+            virtualCorners.push({ pt: hit, pi });
           }
         }
+      }
+    }
+
+    // Cluster virtual sharp corners from distinct pockets into true junction node centers
+    const joinR = Math.max(
+      8,
+      Math.min(params.cellSize * 0.36, params.ribWidth * 2.5 + 3)
+    );
+    const usedCorner = new Array<boolean>(virtualCorners.length).fill(false);
+    for (let i = 0; i < virtualCorners.length; i++) {
+      if (usedCorner[i]) continue;
+      const group: Array<{ pt: Pt; pi: number }> = [];
+      const queue: number[] = [i];
+      usedCorner[i] = true;
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        group.push(virtualCorners[cur]);
+        for (let j = 0; j < virtualCorners.length; j++) {
+          if (usedCorner[j]) continue;
+          if (
+            Math.hypot(
+              virtualCorners[j].pt.x - virtualCorners[cur].pt.x,
+              virtualCorners[j].pt.y - virtualCorners[cur].pt.y
+            ) <= joinR
+          ) {
+            usedCorner[j] = true;
+            queue.push(j);
+          }
+        }
+      }
+      // Average 1 point per distinct pocket so every meeting pocket weighs equally
+      const byPocket = new Map<number, { sx: number; sy: number; n: number }>();
+      for (const g of group) {
+        const prev = byPocket.get(g.pi);
+        if (prev) {
+          prev.sx += g.pt.x;
+          prev.sy += g.pt.y;
+          prev.n++;
+        } else {
+          byPocket.set(g.pi, { sx: g.pt.x, sy: g.pt.y, n: 1 });
+        }
+      }
+      if (byPocket.size >= 2) {
+        let sx = 0;
+        let sy = 0;
+        for (const v of byPocket.values()) {
+          sx += v.sx / v.n;
+          sy += v.sy / v.n;
+        }
+        list.push({
+          pt: { x: sx / byPocket.size, y: sy / byPocket.size },
+          kind: 'junction',
+          label: `Nod (${byPocket.size} pockets)`,
+        });
       }
     }
 
@@ -576,7 +638,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       }
     }
     return list;
-  }, [part, ribs, result.pockets]);
+  }, [part, ribs, result.pockets, params.cellSize, params.ribWidth, params.filletRadius]);
 
   const findSnap = useCallback(
     (w: Pt): SnapHit | null => {
@@ -584,14 +646,21 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       let best: SnapHit | null = null;
       let bestD = pointTol;
 
-      // Priority pass 1: exact structural points (holes, corners, intersect, pocket edge mids, mids)
-      // Give pocket-vertex a lower priority so it never steals a snap from structural midpoints/corners
-      const primaryKinds = new Set<SnapKind>(['hole', 'corner', 'intersect', 'pocket-edge-mid', 'mid']);
+      // Priority pass 1: exact structural points (holes, junctions, corners, intersect, pocket edge mids, mids)
+      // Give pocket-vertex a lower priority so it never steals a snap from structural nodes/midpoints
+      const primaryKinds = new Set<SnapKind>([
+        'hole',
+        'junction',
+        'corner',
+        'intersect',
+        'pocket-edge-mid',
+        'mid',
+      ]);
       for (const sp of snapPoints) {
         const d = Math.hypot(w.x - sp.pt.x, w.y - sp.pt.y);
         if (d >= pointTol) continue;
         const isPrimary = primaryKinds.has(sp.kind);
-        const effD = isPrimary ? d * 0.72 : d;
+        const effD = sp.kind === 'junction' ? d * 0.62 : isPrimary ? d * 0.72 : d;
         if (effD < bestD) {
           bestD = effD;
           best = sp;
@@ -1066,16 +1135,22 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       ctx.setLineDash([]);
     }
 
-    // Subtle target dots on pocket edge midpoints & hole centers while Rib tool is active
+    // Subtle target dots on multi-pocket junction nodes, pocket edge midpoints & hole centers while Rib tool is active
     if (tool === 'rib') {
       ctx.save();
       const dotR = 2.6 / scale;
-      ctx.fillStyle = isDark ? 'rgba(52, 211, 153, 0.65)' : 'rgba(5, 150, 105, 0.68)';
+      const nodeR = 3.2 / scale;
+      ctx.fillStyle = isDark ? 'rgba(52, 211, 153, 0.7)' : 'rgba(5, 150, 105, 0.72)';
       for (const sp of snapPoints) {
-        if (sp.kind !== 'pocket-edge-mid' && sp.kind !== 'hole') continue;
-        ctx.beginPath();
-        ctx.arc(sp.pt.x, sp.pt.y, dotR, 0, Math.PI * 2);
-        ctx.fill();
+        if (sp.kind === 'junction') {
+          ctx.beginPath();
+          ctx.arc(sp.pt.x, sp.pt.y, nodeR, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (sp.kind === 'pocket-edge-mid' || sp.kind === 'hole') {
+          ctx.beginPath();
+          ctx.arc(sp.pt.x, sp.pt.y, dotR, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
     }
@@ -1090,12 +1165,19 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       if (snapHit.kind === 'corner') {
         ctx.strokeRect(snapHit.pt.x - s, snapHit.pt.y - s, s * 2, s * 2);
       } else if (snapHit.kind === 'intersect') {
-        // Crisp X crosshair marker for geometric intersections
+        // Crisp X crosshair marker for rib/contour intersections
         ctx.moveTo(snapHit.pt.x - s, snapHit.pt.y - s);
         ctx.lineTo(snapHit.pt.x + s, snapHit.pt.y + s);
         ctx.moveTo(snapHit.pt.x - s, snapHit.pt.y + s);
         ctx.lineTo(snapHit.pt.x + s, snapHit.pt.y - s);
         ctx.stroke();
+      } else if (snapHit.kind === 'junction') {
+        // Concentric target circle for multi-pocket junction node center
+        ctx.arc(snapHit.pt.x, snapHit.pt.y, s * 1.15, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(snapHit.pt.x, snapHit.pt.y, s * 0.42, 0, Math.PI * 2);
+        ctx.fill();
       } else if (snapHit.kind === 'mid' || snapHit.kind === 'pocket-edge-mid') {
         ctx.moveTo(snapHit.pt.x, snapHit.pt.y + s);
         ctx.lineTo(snapHit.pt.x + s, snapHit.pt.y);
@@ -1706,7 +1788,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             title="Nervură manuală"
             shortcut="R"
             preview="rib"
-            body="Trage o nervură între două puncte ancorate (mijlocul marginii unui pocket, găuri, colțuri sau intersecții). Editezi grosimea după desenare din tab-ul Layers."
+            body="Trage o nervură între două puncte verzi: noduri între mai multe pocket-uri, mijlocul marginilor, găuri sau colțuri. Editezi grosimea după desenare din Layers."
           >
             <button
               className={`vp-btn ${tool === 'rib' ? 'active' : ''}`}
@@ -1789,7 +1871,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             <span className="vp-subbar-val">{ribDrawWidth.toFixed(1)} mm</span>
           </div>
           <span className="vp-subbar-hint">
-            Snap pe mijlocul marginilor pocket-urilor, găuri, colțuri și intersecții · editează ulterior din <strong>Layers</strong>
+            Snap pe noduri între pockets, mijloc margini, găuri și colțuri · editează ulterior din <strong>Layers</strong>
           </span>
         </div>
       )}
