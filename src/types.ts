@@ -262,6 +262,7 @@ export interface PocketEdit {
   dx: number; // mm
   dy: number; // mm
   affectNeighbors: boolean;
+  scalePivot?: Pt; // optional shared pivot for scaling a multi-selection as one object
 }
 
 export type CanvasTool = 'pan' | 'select' | 'exclude' | 'keepout' | 'rib' | 'dense';

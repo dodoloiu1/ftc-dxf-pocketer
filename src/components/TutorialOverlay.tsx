@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { BookOpen, X } from 'lucide-react';
 
 export interface TourStep {
-  target?: string; // CSS selector (data-tour="...")
+  target?: string;
   title: string;
   body: string;
   placement?: 'bottom' | 'right' | 'left' | 'top' | 'center';
@@ -11,32 +11,44 @@ export interface TourStep {
 const TOUR_STEPS: TourStep[] = [
   {
     target: '[data-tour="upload"]',
-    title: 'Încarcă plăcile DXF',
-    body: 'Poți selecta unul sau mai multe fișiere .dxf odată (sau le tragi direct peste ecran). Fiecare placă se deschide automat într-un tab separat.',
+    title: '1. Încarcă plăcile DXF',
+    body: 'Selectează unul sau mai multe fișiere .dxf odată (sau trage-le direct peste fereastră). Fiecare placă se deschide automat într-un tab separat.',
     placement: 'bottom',
   },
   {
     target: '[data-tour="tabs"]',
-    title: 'Lucru în paralel',
-    body: 'Comută între plăci, adaugă exemple FTC sau compară rezultatele. Folosește comutatorul „Doar activ” / „Toate” ca să aplici aceleași setări pe toate piesele.',
+    title: '2. Tab-uri paralele & aspect unitar',
+    body: 'Folosește „Doar activ” ca să modifici o singură piesă, sau „Toate” ca să aplici aceleași setări pe tot robotul. Punctul plin de pe tab arată care plăci sunt aliniate.',
     placement: 'bottom',
   },
   {
     target: '[data-tour="inspector"]',
-    title: 'Preseturi & parametri CNC',
-    body: 'Alege rapid un preset (CNC 1/8", Heavy Duty, Laser, 3D Print) și ajustează nervurile, marginile sau fillet-ul. Dublu-click pe orice slider îl resetează.',
+    title: '3. Preseturi & grosime',
+    body: 'Pornește rapid cu CNC 1/8", Heavy Duty, Laser sau 3D Print. Poți alege grosimea în mm (2–5 mm) sau in (1/16"–1/4"). Dublu-click pe orice slider îl resetează.',
     placement: 'right',
   },
   {
     target: '[data-tour="canvas2d"]',
-    title: 'Editare directă în 2D',
-    body: 'Selectează (S) un pocket pentru scară/mutare (Independent sau Afectează vecinii), elimină (X), adaugă Keep solid (K), nervuri ancorate cu snap inclusiv pe intersecții (R) sau zone de Densitate (+%) cu Pătrat, Cerc (Brush) și Lasso (D).',
+    title: '4. Selectare multiplă, scară & mutare',
+    body: 'Cu Selectează (S): click pe un pocket, Shift+Click sau trage un dreptunghi pe spațiu gol pentru selecție multiplă. Scalează „Individual” sau „Împreună” (ca un singur obiect) și mută cu sau fără a afecta vecinii.',
+    placement: 'left',
+  },
+  {
+    target: '[data-tour="canvas2d"]',
+    title: '5. Nervuri & Zone de densitate',
+    body: 'Nervură (R) se ancorează automat pe găuri, colțuri și intersecții (zero capete în aer). Densitate (D) îți oferă Pătrat, Cerc (Brush) și Lasso cu procent (+20%…+200%).',
     placement: 'left',
   },
   {
     target: '[data-tour="export"]',
-    title: 'Export DXF, STL & SVG',
-    body: 'Descarcă DXF pe straturi separate (OUTER, HOLES, POCKETS), STL binar în milimetri (Through sau Blind) sau SVG 1:1. Folosește Ctrl+Z oricând pentru Undo.',
+    title: '6. Export DXF, STL & SVG',
+    body: 'Descarcă DXF pe straturi (OUTER, HOLES, POCKETS), STL binar în mm (Through / Blind) sau SVG 1:1. Folosește Ctrl+Z / Ctrl+Shift+Z pentru Undo / Redo.',
+    placement: 'bottom',
+  },
+  {
+    target: '[data-tour="help"]',
+    title: '7. Ghid complet oricând',
+    body: 'Butonul „?” deschide panoul lateral cu articole, diagrame și scurtături de tastatură. Poți relansa acest tutorial oricând de acolo.',
     placement: 'bottom',
   },
 ];
@@ -44,9 +56,14 @@ const TOUR_STEPS: TourStep[] = [
 interface TutorialOverlayProps {
   open: boolean;
   onClose: () => void;
+  onOpenHelp: () => void;
 }
 
-export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({ open, onClose }) => {
+export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
+  open,
+  onClose,
+  onOpenHelp,
+}) => {
   const [stepIdx, setStepIdx] = useState(0);
   const [rect, setRect] = useState<DOMRect | null>(null);
 
@@ -102,9 +119,8 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({ open, onClose 
   const isLast = stepIdx === TOUR_STEPS.length - 1;
   const pad = 6;
 
-  // Compute safe card position anchored near spotlight rect
-  const cardW = 328;
-  const cardH = 180;
+  const cardW = 352;
+  const cardH = 196;
   let cardTop = Math.max(24, window.innerHeight * 0.5 - cardH * 0.5);
   let cardLeft = Math.max(16, window.innerWidth * 0.5 - cardW * 0.5);
 
@@ -116,20 +132,18 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({ open, onClose 
       cardTop = Math.max(60, rect.top + 16);
       cardLeft = rect.right + 14;
     } else if (step.placement === 'left') {
-      cardTop = Math.max(60, rect.top + 48);
+      cardTop = Math.max(60, rect.top + 52);
       cardLeft = rect.left - cardW - 14;
     } else if (step.placement === 'top') {
       cardTop = rect.top - cardH - 14;
       cardLeft = rect.left;
     }
-    // Clamp inside viewport cleanly
     cardLeft = Math.max(12, Math.min(window.innerWidth - cardW - 12, cardLeft));
     cardTop = Math.max(12, Math.min(window.innerHeight - cardH - 12, cardTop));
   }
 
   return (
-    <div className="tour-layer" role="dialog" aria-modal="true" aria-label="Ghid rapid">
-      {/* Cutout spotlight using crisp box-shadow frame */}
+    <div className="tour-layer" role="dialog" aria-modal="true" aria-label="Tutorial interactiv">
       {rect ? (
         <div
           className="tour-spotlight"
@@ -149,9 +163,14 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({ open, onClose 
         style={{ top: `${cardTop}px`, left: `${cardLeft}px`, width: `${cardW}px` }}
       >
         <div className="tour-card-head">
-          <span className="tour-step-count">
-            Pasul {stepIdx + 1} / {TOUR_STEPS.length}
-          </span>
+          <div className="tour-dots" aria-label={`Pasul ${stepIdx + 1} din ${TOUR_STEPS.length}`}>
+            {TOUR_STEPS.map((_, i) => (
+              <span
+                key={i}
+                className={`tour-dot ${i === stepIdx ? 'active' : i < stepIdx ? 'done' : ''}`}
+              />
+            ))}
+          </div>
           <button
             className="tour-skip-icon"
             onClick={onClose}
@@ -176,6 +195,18 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({ open, onClose 
                 onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
               >
                 Înapoi
+              </button>
+            )}
+            {isLast && (
+              <button
+                className="btn"
+                onClick={() => {
+                  onClose();
+                  onOpenHelp();
+                }}
+              >
+                <BookOpen size={12} strokeWidth={1.7} />
+                <span>Ghid</span>
               </button>
             )}
             <button

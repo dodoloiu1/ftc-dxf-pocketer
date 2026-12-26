@@ -51,6 +51,7 @@ import {
 import { Canvas2D } from './components/Canvas2D';
 import { Viewer3D } from './components/Viewer3D';
 import { TutorialOverlay } from './components/TutorialOverlay';
+import { HelpPanel } from './components/HelpPanel';
 import './App.css';
 
 type ViewMode = '2d' | '3d' | 'split';
@@ -390,6 +391,7 @@ export function App() {
       return false;
     }
   });
+  const [helpOpen, setHelpOpen] = useState<boolean>(false);
 
   const [warningsDismissed, setWarningsDismissed] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -740,32 +742,42 @@ export function App() {
     });
   };
 
-  const handleUpsertPocketEdit = (edit: PocketEdit, coalesce = true) => {
+  const handleUpsertPocketEdits = (edits: PocketEdit[], coalesceKey?: string) => {
     const curr = currentSnapRef.current;
     commitSnapshot(
       {
         activeTabId: curr.activeTabId,
         tabs: curr.tabs.map((t) => {
           if (t.id !== curr.activeTabId) return t;
-          const idx = t.pocketEdits.findIndex((p) => p.id === edit.id);
-          const nextEdits =
-            idx >= 0
-              ? t.pocketEdits.map((p, i) => (i === idx ? edit : p))
-              : [...t.pocketEdits, edit];
-          return { ...t, pocketEdits: nextEdits };
+          const map = new Map(t.pocketEdits.map((p) => [p.id, p]));
+          for (const ed of edits) map.set(ed.id, ed);
+          return { ...t, pocketEdits: Array.from(map.values()) };
         }),
       },
-      coalesce ? `pedit:${edit.id}` : undefined
+      coalesceKey
     );
   };
 
-  const handleResetPocketEdit = (id: string) => {
+  const handleResetPocketEdits = (ids: string[]) => {
+    const dropSet = new Set(ids);
     const curr = currentSnapRef.current;
     commitSnapshot({
       activeTabId: curr.activeTabId,
       tabs: curr.tabs.map((t) =>
         t.id === curr.activeTabId
-          ? { ...t, pocketEdits: t.pocketEdits.filter((p) => p.id !== id) }
+          ? { ...t, pocketEdits: t.pocketEdits.filter((p) => !dropSet.has(p.id)) }
+          : t
+      ),
+    });
+  };
+
+  const handleExcludePockets = (ids: string[]) => {
+    const curr = currentSnapRef.current;
+    commitSnapshot({
+      activeTabId: curr.activeTabId,
+      tabs: curr.tabs.map((t) =>
+        t.id === curr.activeTabId
+          ? { ...t, excludedIds: Array.from(new Set([...t.excludedIds, ...ids])) }
           : t
       ),
     });
@@ -1149,10 +1161,11 @@ export function App() {
 
         <div className="topbar-right" data-tour="export">
           <button
-            className="btn btn-icon btn-quiet"
-            onClick={() => setTourOpen(true)}
-            title="Deschide tutorialul rapid"
-            aria-label="Tutorial"
+            className={`btn btn-icon btn-quiet ${helpOpen ? 'active' : ''}`}
+            data-tour="help"
+            onClick={() => setHelpOpen((v) => !v)}
+            title="Deschide panoul de ajutor și documentație"
+            aria-label="Ajutor"
           >
             <HelpCircle size={15} strokeWidth={1.6} />
           </button>
@@ -1741,8 +1754,9 @@ export function App() {
                 onAddKeepout={handleAddKeepout}
                 onAddRib={handleAddRib}
                 onAddDenseZone={handleAddDenseZone}
-                onUpsertPocketEdit={handleUpsertPocketEdit}
-                onResetPocketEdit={handleResetPocketEdit}
+                onUpsertPocketEdits={handleUpsertPocketEdits}
+                onResetPocketEdits={handleResetPocketEdits}
+                onExcludePockets={handleExcludePockets}
                 onRemoveRib={handleRemoveRib}
                 onRemoveKeepout={handleRemoveKeepout}
                 onRemoveDenseZone={handleRemoveDenseZone}
@@ -1777,6 +1791,15 @@ export function App() {
             </section>
           )}
         </main>
+
+        <HelpPanel
+          open={helpOpen}
+          onClose={() => setHelpOpen(false)}
+          onStartTour={() => {
+            setHelpOpen(false);
+            setTourOpen(true);
+          }}
+        />
       </div>
 
       {/* Bottom Engineering Status Bar */}
@@ -1850,7 +1873,11 @@ export function App() {
         </aside>
       )}
 
-      <TutorialOverlay open={tourOpen} onClose={closeTour} />
+      <TutorialOverlay
+        open={tourOpen}
+        onClose={closeTour}
+        onOpenHelp={() => setHelpOpen(true)}
+      />
 
       {isDragging && (
         <div className="drop-overlay">

@@ -806,10 +806,10 @@ export function computePockets(
       const dy = edit.dy || 0;
       if (Math.abs(sc - 1) < 1e-3 && Math.abs(dx) < 1e-3 && Math.abs(dy) < 1e-3) continue;
 
-      const cent = loopCentroid(pk.outer);
-      const tOuter = toCPath(ensureCCW(transformLoop(pk.outer, cent.x, cent.y, sc, dx, dy)));
+      const pivot = edit.scalePivot ?? loopCentroid(pk.outer);
+      const tOuter = toCPath(ensureCCW(transformLoop(pk.outer, pivot.x, pivot.y, sc, dx, dy)));
       const tIslands = pk.islands.map((isl) =>
-        toCPath(ensureCW(transformLoop(isl, cent.x, cent.y, sc, dx, dy)))
+        toCPath(ensureCW(transformLoop(isl, pivot.x, pivot.y, sc, dx, dy)))
       );
       const clippedEx = booleanExPolygons(
         [tOuter, ...tIslands],

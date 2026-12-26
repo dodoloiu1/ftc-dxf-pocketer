@@ -44,8 +44,9 @@ interface Canvas2DProps {
   onAddKeepout: (box: Omit<KeepoutBox, 'id'>) => void;
   onAddRib: (rib: Omit<ManualRib, 'id'>) => void;
   onAddDenseZone: (zone: Omit<DenseZone, 'id'>) => void;
-  onUpsertPocketEdit: (edit: PocketEdit, coalesce?: boolean) => void;
-  onResetPocketEdit: (id: string) => void;
+  onUpsertPocketEdits: (edits: PocketEdit[], coalesceKey?: string) => void;
+  onResetPocketEdits: (ids: string[]) => void;
+  onExcludePockets: (ids: string[]) => void;
   onRemoveRib: (id: string) => void;
   onRemoveKeepout: (id: string) => void;
   onRemoveDenseZone: (id: string) => void;
@@ -229,8 +230,9 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   onAddKeepout,
   onAddRib,
   onAddDenseZone,
-  onUpsertPocketEdit,
-  onResetPocketEdit,
+  onUpsertPocketEdits,
+  onResetPocketEdits,
+  onExcludePockets,
   onRemoveRib,
   onRemoveKeepout,
   onRemoveDenseZone,
@@ -244,7 +246,9 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   const [view, setView] = useState<ViewState>({ scale: 3, tx: 100, ty: 400 });
   const [cursorMm, setCursorMm] = useState<Pt | null>(null);
   const [snapHit, setSnapHit] = useState<SnapHit | null>(null);
-  const [selectedPocketId, setSelectedPocketId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [scaleMode, setScaleMode] = useState<'individual' | 'group'>('individual');
+  const [marqueeBox, setMarqueeBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [hoveredPocket, setHoveredPocket] = useState<{
     id: string;
     areaMm2: number;
@@ -273,15 +277,22 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
 
   const dragRef = useRef<{
     active: boolean;
-    mode: 'pan' | 'keepout' | 'dense-rect' | 'dense-circle' | 'dense-lasso' | 'rib' | 'move-pocket';
+    mode:
+      | 'pan'
+      | 'keepout'
+      | 'dense-rect'
+      | 'dense-circle'
+      | 'dense-lasso'
+      | 'rib'
+      | 'move-pockets'
+      | 'marquee';
     x: number;
     y: number;
     tx: number;
     ty: number;
     wx: number;
     wy: number;
-    startDx: number;
-    startDy: number;
+    startEdits: Record<string, { dx: number; dy: number }>;
   }>({
     active: false,
     mode: 'pan',
@@ -291,29 +302,105 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     ty: 0,
     wx: 0,
     wy: 0,
-    startDx: 0,
-    startDy: 0,
+    startEdits: {},
   });
 
-  // Clear selection if pocket disappeared after parameter change
+  // Drop selected IDs that no longer exist after parameter changes
   useEffect(() => {
-    if (selectedPocketId && !result.pockets.some((p) => p.id === selectedPocketId)) {
-      setSelectedPocketId(null);
-    }
-  }, [result.pockets, selectedPocketId]);
+    setSelectedIds((prev) => {
+      if (prev.length === 0) return prev;
+      const liveSet = new Set(result.pockets.map((p) => p.id));
+      const next = prev.filter((id) => liveSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [result.pockets]);
 
-  const activePocketEdit = useMemo<PocketEdit | null>(() => {
-    if (!selectedPocketId) return null;
+  const primaryEdit = useMemo<PocketEdit | null>(() => {
+    if (selectedIds.length === 0) return null;
+    const firstId = selectedIds[0];
     return (
-      pocketEdits.find((e) => e.id === selectedPocketId) ?? {
-        id: selectedPocketId,
+      pocketEdits.find((e) => e.id === firstId) ?? {
+        id: firstId,
         scale: 1,
         dx: 0,
         dy: 0,
         affectNeighbors: true,
       }
     );
-  }, [selectedPocketId, pocketEdits]);
+  }, [selectedIds, pocketEdits]);
+
+  const computeGroupPivot = useCallback(
+    (ids: string[]): Pt => {
+      const idSet = new Set(ids);
+      let sx = 0;
+      let sy = 0;
+      let count = 0;
+      for (const pk of result.pockets) {
+        if (!idSet.has(pk.id)) continue;
+        const c = loopCentroid(pk.outer);
+        sx += c.x;
+        sy += c.y;
+        count++;
+      }
+      return count > 0 ? { x: sx / count, y: sy / count } : { x: 0, y: 0 };
+    },
+    [result.pockets]
+  );
+
+  const applySelectionScale = (nextScale: number) => {
+    if (selectedIds.length === 0) return;
+    const sharedPivot =
+      scaleMode === 'group' && selectedIds.length > 1
+        ? computeGroupPivot(selectedIds)
+        : undefined;
+    const edits: PocketEdit[] = selectedIds.map((id) => {
+      const prev = pocketEdits.find((e) => e.id === id);
+      return {
+        id,
+        scale: nextScale,
+        dx: prev?.dx ?? 0,
+        dy: prev?.dy ?? 0,
+        affectNeighbors: prev?.affectNeighbors ?? primaryEdit?.affectNeighbors ?? true,
+        scalePivot: sharedPivot,
+      };
+    });
+    onUpsertPocketEdits(edits, `pscale:${selectedIds.length}`);
+  };
+
+  const applySelectionScaleMode = (nextMode: 'individual' | 'group') => {
+    setScaleMode(nextMode);
+    if (selectedIds.length < 2) return;
+    const sharedPivot =
+      nextMode === 'group' ? computeGroupPivot(selectedIds) : undefined;
+    const edits: PocketEdit[] = selectedIds.map((id) => {
+      const prev = pocketEdits.find((e) => e.id === id);
+      return {
+        id,
+        scale: prev?.scale ?? primaryEdit?.scale ?? 1,
+        dx: prev?.dx ?? 0,
+        dy: prev?.dy ?? 0,
+        affectNeighbors: prev?.affectNeighbors ?? primaryEdit?.affectNeighbors ?? true,
+        scalePivot: sharedPivot,
+      };
+    });
+    onUpsertPocketEdits(edits);
+  };
+
+  const applySelectionAffect = (affect: boolean) => {
+    if (selectedIds.length === 0) return;
+    const edits: PocketEdit[] = selectedIds.map((id) => {
+      const prev = pocketEdits.find((e) => e.id === id);
+      return {
+        id,
+        scale: prev?.scale ?? 1,
+        dx: prev?.dx ?? 0,
+        dy: prev?.dy ?? 0,
+        affectNeighbors: affect,
+        scalePivot: prev?.scalePivot,
+      };
+    });
+    onUpsertPocketEdits(edits);
+  };
 
   // Rich magnetic snap targets: holes, corners, pocket centers, pocket vertices, edge midpoints, rib midpoints
   const snapPoints = useMemo<SnapHit[]>(() => {
@@ -681,8 +768,9 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       ctx.fill('evenodd');
     }
 
-    // 5. Hovered / Selected pocket highlight
-    if (hoveredPocket && !hoveredPocket.excluded && hoveredPocket.id !== selectedPocketId) {
+    // 5. Hovered / Multi-Selected pocket highlights
+    const selSet = new Set(selectedIds);
+    if (hoveredPocket && !hoveredPocket.excluded && !selSet.has(hoveredPocket.id)) {
       const hp = result.pockets.find((p) => p.id === hoveredPocket.id);
       if (hp) {
         ctx.beginPath();
@@ -696,24 +784,56 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
       }
     }
 
-    if (selectedPocketId) {
-      const sp = result.pockets.find((p) => p.id === selectedPocketId);
-      if (sp) {
+    if (selectedIds.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      let cnt = 0;
+      for (const pk of result.pockets) {
+        if (!selSet.has(pk.id)) continue;
         ctx.beginPath();
-        traceLoop(ctx, sp.outer);
-        for (const isl of sp.islands) traceLoop(ctx, isl);
+        traceLoop(ctx, pk.outer);
+        for (const isl of pk.islands) traceLoop(ctx, isl);
         ctx.fillStyle = colors.selFill;
         ctx.fill('evenodd');
         ctx.strokeStyle = colors.selStroke;
-        ctx.lineWidth = 2.4 / scale;
+        ctx.lineWidth = 2.2 / scale;
         ctx.stroke();
-        // Centroid drag handle
-        const c = loopCentroid(sp.outer);
+        const c = loopCentroid(pk.outer);
+        sx += c.x;
+        sy += c.y;
+        cnt++;
         ctx.fillStyle = colors.selStroke;
         ctx.beginPath();
-        ctx.arc(c.x, c.y, 4 / scale, 0, Math.PI * 2);
+        ctx.arc(c.x, c.y, 3.2 / scale, 0, Math.PI * 2);
         ctx.fill();
       }
+      if (cnt > 1 && scaleMode === 'group') {
+        const gx = sx / cnt;
+        const gy = sy / cnt;
+        const r = 7 / scale;
+        ctx.strokeStyle = colors.snapOk;
+        ctx.lineWidth = 1.6 / scale;
+        ctx.beginPath();
+        ctx.moveTo(gx - r, gy);
+        ctx.lineTo(gx + r, gy);
+        ctx.moveTo(gx, gy - r);
+        ctx.lineTo(gx, gy + r);
+        ctx.stroke();
+      }
+    }
+
+    if (marqueeBox) {
+      const mx = Math.min(marqueeBox.x1, marqueeBox.x2);
+      const my = Math.min(marqueeBox.y1, marqueeBox.y2);
+      const mw = Math.abs(marqueeBox.x2 - marqueeBox.x1);
+      const mh = Math.abs(marqueeBox.y2 - marqueeBox.y1);
+      ctx.fillStyle = colors.safeFill;
+      ctx.fillRect(mx, my, mw, mh);
+      ctx.strokeStyle = colors.selStroke;
+      ctx.lineWidth = 1.2 / scale;
+      ctx.setLineDash([4 / scale, 3 / scale]);
+      ctx.strokeRect(mx, my, mw, mh);
+      ctx.setLineDash([]);
     }
 
     // 6. Excluded pockets
@@ -1022,7 +1142,9 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     showDims,
     theme,
     hoveredPocket,
-    selectedPocketId,
+    selectedIds,
+    scaleMode,
+    marqueeBox,
     keepouts,
     ribs,
     denseZones,
@@ -1073,8 +1195,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         ty: view.ty,
         wx: rawW.x,
         wy: rawW.y,
-        startDx: 0,
-        startDy: 0,
+        startEdits: {},
       };
       return;
     }
@@ -1082,22 +1203,46 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     if (e.button === 0 && tool === 'select') {
       const hit = hitTestPocket(rawW.x, rawW.y, result.pockets);
       if (hit) {
-        setSelectedPocketId(hit.id);
-        const existing = pocketEdits.find((pe) => pe.id === hit.id);
+        let nextSel: string[];
+        if (e.shiftKey) {
+          nextSel = selectedIds.includes(hit.id)
+            ? selectedIds.filter((id) => id !== hit.id)
+            : [...selectedIds, hit.id];
+          setSelectedIds(nextSel);
+          return;
+        }
+        nextSel = selectedIds.includes(hit.id) ? selectedIds : [hit.id];
+        setSelectedIds(nextSel);
+        const startEdits: Record<string, { dx: number; dy: number }> = {};
+        for (const id of nextSel) {
+          const ex = pocketEdits.find((pe) => pe.id === id);
+          startEdits[id] = { dx: ex?.dx ?? 0, dy: ex?.dy ?? 0 };
+        }
         dragRef.current = {
           active: true,
-          mode: 'move-pocket',
+          mode: 'move-pockets',
           x: e.clientX,
           y: e.clientY,
           tx: view.tx,
           ty: view.ty,
           wx: rawW.x,
           wy: rawW.y,
-          startDx: existing?.dx ?? 0,
-          startDy: existing?.dy ?? 0,
+          startEdits,
         };
       } else {
-        setSelectedPocketId(null);
+        if (!e.shiftKey) setSelectedIds([]);
+        dragRef.current = {
+          active: true,
+          mode: 'marquee',
+          x: e.clientX,
+          y: e.clientY,
+          tx: view.tx,
+          ty: view.ty,
+          wx: rawW.x,
+          wy: rawW.y,
+          startEdits: {},
+        };
+        setMarqueeBox({ x1: rawW.x, y1: rawW.y, x2: rawW.x, y2: rawW.y });
       }
       return;
     }
@@ -1142,8 +1287,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         ty: view.ty,
         wx: rawW.x,
         wy: rawW.y,
-        startDx: 0,
-        startDy: 0,
+        startEdits: {},
       };
       setDraftBox({ x1: rawW.x, y1: rawW.y, x2: rawW.x, y2: rawW.y });
       return;
@@ -1160,8 +1304,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           ty: view.ty,
           wx: rawW.x,
           wy: rawW.y,
-          startDx: 0,
-          startDy: 0,
+          startEdits: {},
         };
         setDraftBox({ x1: rawW.x, y1: rawW.y, x2: rawW.x, y2: rawW.y });
       } else if (denseShape === 'circle') {
@@ -1174,8 +1317,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           ty: view.ty,
           wx: rawW.x,
           wy: rawW.y,
-          startDx: 0,
-          startDy: 0,
+          startEdits: {},
         };
         setDraftPoly([rawW]);
       } else {
@@ -1188,8 +1330,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
           ty: view.ty,
           wx: rawW.x,
           wy: rawW.y,
-          startDx: 0,
-          startDy: 0,
+          startEdits: {},
         };
         setDraftPoly([rawW]);
       }
@@ -1199,7 +1340,6 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
     if (e.button === 0 && tool === 'rib') {
       const hit = findSnap(rawW);
       if (!hit) {
-        // Strict rule: never allow starting a rib floating in empty air!
         return;
       }
       dragRef.current = {
@@ -1211,8 +1351,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         ty: view.ty,
         wx: hit.pt.x,
         wy: hit.pt.y,
-        startDx: 0,
-        startDy: 0,
+        startEdits: {},
       };
       setDraftRib({ x1: hit.pt.x, y1: hit.pt.y, x2: hit.pt.x, y2: hit.pt.y, endValid: false });
     }
@@ -1250,19 +1389,26 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         const dx = e.clientX - dragRef.current.x;
         const dy = e.clientY - dragRef.current.y;
         setView((v) => ({ ...v, tx: dragRef.current.tx + dx, ty: dragRef.current.ty + dy }));
-      } else if (dragRef.current.mode === 'move-pocket' && activePocketEdit) {
+      } else if (dragRef.current.mode === 'move-pockets' && selectedIds.length > 0) {
         const ddx = rawW.x - dragRef.current.wx;
         const ddy = rawW.y - dragRef.current.wy;
         if (Math.hypot(ddx, ddy) > 0.5) {
-          onUpsertPocketEdit(
-            {
-              ...activePocketEdit,
-              dx: dragRef.current.startDx + ddx,
-              dy: dragRef.current.startDy + ddy,
-            },
-            true
-          );
+          const edits: PocketEdit[] = selectedIds.map((id) => {
+            const base = dragRef.current.startEdits[id] ?? { dx: 0, dy: 0 };
+            const prev = pocketEdits.find((pe) => pe.id === id);
+            return {
+              id,
+              scale: prev?.scale ?? 1,
+              dx: base.dx + ddx,
+              dy: base.dy + ddy,
+              affectNeighbors: prev?.affectNeighbors ?? primaryEdit?.affectNeighbors ?? true,
+              scalePivot: prev?.scalePivot,
+            };
+          });
+          onUpsertPocketEdits(edits, `pmove:${selectedIds.length}`);
         }
+      } else if (dragRef.current.mode === 'marquee') {
+        setMarqueeBox({ x1: dragRef.current.wx, y1: dragRef.current.wy, x2: rawW.x, y2: rawW.y });
       } else if (dragRef.current.mode === 'keepout' || dragRef.current.mode === 'dense-rect') {
         setDraftBox({ x1: dragRef.current.wx, y1: dragRef.current.wy, x2: rawW.x, y2: rawW.y });
       } else if (
@@ -1293,7 +1439,18 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
   const stopDrag = () => {
     if (dragRef.current.active) {
       const m = dragRef.current.mode;
-      if (m === 'keepout' && draftBox) {
+      if (m === 'marquee' && marqueeBox) {
+        const inside = result.pockets
+          .filter((pk) => {
+            const c = loopCentroid(pk.outer);
+            return pointInBox(c.x, c.y, marqueeBox);
+          })
+          .map((pk) => pk.id);
+        if (inside.length > 0) {
+          setSelectedIds((prev) => Array.from(new Set([...prev, ...inside])));
+        }
+        setMarqueeBox(null);
+      } else if (m === 'keepout' && draftBox) {
         if (Math.abs(draftBox.x2 - draftBox.x1) >= 3 && Math.abs(draftBox.y2 - draftBox.y1) >= 3) {
           onAddKeepout(draftBox);
         }
@@ -1411,7 +1568,7 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
             <button
               className="vp-btn vp-btn-danger"
               onClick={() => {
-                setSelectedPocketId(null);
+                setSelectedIds([]);
                 onClearManualEdits();
               }}
               title="Șterge toate editările manuale"
@@ -1495,13 +1652,18 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
         </div>
       )}
 
-      {/* Contextual sub-bar for Selectează (Scale down & Move with neighbor toggle) */}
+      {/* Contextual sub-bar for Selectează (Multi-select, Individual/Group Scale & Move) */}
       {tool === 'select' && (
         <div className="vp-subbar">
-          {!activePocketEdit ? (
-            <span>Click pe un pocket pentru scară / mutare (trage ca să-l muți)</span>
+          {!primaryEdit ? (
+            <span>
+              Click pe pocket · <strong>Shift+Click</strong> sau trage pe gol pentru selecție multiplă
+            </span>
           ) : (
             <>
+              <span className="vp-subbar-val" style={{ minWidth: 'auto' }}>
+                {selectedIds.length} {selectedIds.length === 1 ? 'selectat' : 'selectate'}
+              </span>
               <div className="vp-subbar-group">
                 <span>Scară:</span>
                 <input
@@ -1510,34 +1672,42 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
                   min={35}
                   max={120}
                   step={5}
-                  value={Math.round(activePocketEdit.scale * 100)}
-                  onChange={(e) =>
-                    onUpsertPocketEdit(
-                      { ...activePocketEdit, scale: parseFloat(e.target.value) / 100 },
-                      true
-                    )
-                  }
+                  value={Math.round(primaryEdit.scale * 100)}
+                  onChange={(e) => applySelectionScale(parseFloat(e.target.value) / 100)}
                 />
                 <span className="vp-subbar-val">
-                  {Math.round(activePocketEdit.scale * 100)}%
+                  {Math.round(primaryEdit.scale * 100)}%
                 </span>
               </div>
+              {selectedIds.length > 1 && (
+                <div className="vp-subbar-group">
+                  <button
+                    className={`vp-btn ${scaleMode === 'individual' ? 'active' : ''}`}
+                    onClick={() => applySelectionScaleMode('individual')}
+                    title="Fiecare pocket se scalează pe propriul centru"
+                  >
+                    Individual
+                  </button>
+                  <button
+                    className={`vp-btn ${scaleMode === 'group' ? 'active' : ''}`}
+                    onClick={() => applySelectionScaleMode('group')}
+                    title="Toate pocket-urile selectate se scalează împreună ca un singur obiect"
+                  >
+                    Împreună
+                  </button>
+                </div>
+              )}
               <div className="vp-subbar-group">
-                <span>Mutare:</span>
                 <button
-                  className={`vp-btn ${!activePocketEdit.affectNeighbors ? 'active' : ''}`}
-                  onClick={() =>
-                    onUpsertPocketEdit({ ...activePocketEdit, affectNeighbors: false }, false)
-                  }
+                  className={`vp-btn ${!primaryEdit.affectNeighbors ? 'active' : ''}`}
+                  onClick={() => applySelectionAffect(false)}
                   title="Restul pocket-urilor rămân neschimbate"
                 >
                   Independent
                 </button>
                 <button
-                  className={`vp-btn ${activePocketEdit.affectNeighbors ? 'active' : ''}`}
-                  onClick={() =>
-                    onUpsertPocketEdit({ ...activePocketEdit, affectNeighbors: true }, false)
-                  }
+                  className={`vp-btn ${primaryEdit.affectNeighbors ? 'active' : ''}`}
+                  onClick={() => applySelectionAffect(true)}
                   title="Vecinii se adaptează păstrând lățimea nervurilor"
                 >
                   Afectează vecinii
@@ -1546,16 +1716,16 @@ export const Canvas2D: React.FC<Canvas2DProps> = ({
               <div className="vp-subbar-group" style={{ marginLeft: 'auto' }}>
                 <button
                   className="vp-btn"
-                  onClick={() => onResetPocketEdit(activePocketEdit.id)}
-                  title="Resetează acest pocket"
+                  onClick={() => onResetPocketEdits(selectedIds)}
+                  title="Resetează selecția"
                 >
                   <RotateCcw size={11} /> Reset
                 </button>
                 <button
                   className="vp-btn vp-btn-danger"
                   onClick={() => {
-                    onToggleExcludePocket(activePocketEdit.id);
-                    setSelectedPocketId(null);
+                    onExcludePockets(selectedIds);
+                    setSelectedIds([]);
                   }}
                 >
                   Elimină
