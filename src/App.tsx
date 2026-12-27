@@ -40,7 +40,9 @@ import {
   type PatternType,
   type PocketEdit,
   type PocketParams,
+  type TopoCombineMode,
   type TopoConfig,
+  type TopoInfillPattern,
   type TopoLoadCase,
   type TopoOverlayMode,
   type TopoResultData,
@@ -763,6 +765,8 @@ export function App() {
         denseZones: activeTab.denseZones,
         pocketEdits: activeTab.pocketEdits,
         topoVoidLoops: activeTopoResult?.voidLoops,
+        topoData: activeTopoResult,
+        topoConfig: activeTopoConfig,
       }),
     [
       activePart,
@@ -772,7 +776,8 @@ export function App() {
       activeTab.ribs,
       activeTab.denseZones,
       activeTab.pocketEdits,
-      activeTopoResult?.voidLoops,
+      activeTopoResult,
+      activeTopoConfig,
     ]
   );
 
@@ -1766,6 +1771,74 @@ export function App() {
                 )}
               </div>
 
+              <div className="param-row">
+                <span className="param-label">Mod generare</span>
+                <div className="topo-seg">
+                  {([
+                    { v: 'combined' as TopoCombineMode, l: 'Combinat' },
+                    { v: 'graded' as TopoCombineMode, l: 'Grilă stres' },
+                    { v: 'organic' as TopoCombineMode, l: 'Organic' },
+                  ]).map((opt) => (
+                    <button
+                      key={opt.v}
+                      className={`topo-seg-btn ${activeTopoConfig.combineMode === opt.v ? 'active' : ''}`}
+                      onClick={() => updateTopoConfig({ combineMode: opt.v })}
+                      title={
+                        opt.v === 'combined'
+                          ? 'Decupează zonele cu stres mic și umple structura principală cu pocket-uri adaptate la stres'
+                          : opt.v === 'graded'
+                            ? 'Pocketing pe toată placa, cu nervuri groase pe drumurile de stres mare'
+                            : 'Decupare pură SIMP fără grilă interioară'
+                      }
+                    >
+                      {opt.l}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {activeTopoConfig.combineMode !== 'organic' && (
+                <div className="param-row">
+                  <span className="param-label">Model pocketing</span>
+                  <div className="chip-row">
+                    {([
+                      { v: 'isogrid' as TopoInfillPattern, l: 'Isogrid' },
+                      { v: 'truss' as TopoInfillPattern, l: 'Truss' },
+                      { v: 'hex' as TopoInfillPattern, l: 'Hex' },
+                      { v: 'rect' as TopoInfillPattern, l: 'Rect' },
+                    ]).map((opt) => (
+                      <button
+                        key={opt.v}
+                        className={`chip ${activeTopoConfig.infillPattern === opt.v ? 'active' : ''}`}
+                        onClick={() => updateTopoConfig({ infillPattern: opt.v })}
+                      >
+                        {opt.l}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {activeTopoConfig.combineMode === 'combined' && (
+                <div className="param-row">
+                  <span className="param-label">Zone cu stres mic</span>
+                  <div className="mode-toggle">
+                    <button
+                      className={`mode-btn ${activeTopoConfig.lowStressCutout ? 'active' : ''}`}
+                      onClick={() => updateTopoConfig({ lowStressCutout: true })}
+                    >
+                      Decupat gol
+                    </button>
+                    <button
+                      className={`mode-btn ${!activeTopoConfig.lowStressCutout ? 'active' : ''}`}
+                      onClick={() => updateTopoConfig({ lowStressCutout: false })}
+                    >
+                      Păstrează + grilă
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="preset-grid">
                 {TOPO_LOAD_CASES.map((lc) => (
                   <button
@@ -2025,7 +2098,8 @@ export function App() {
               onChange={(v, c) => updateParam('holeMargin', Math.max(0, v), c)}
             />
 
-            {params.pattern !== 'offset' && params.pattern !== 'topology' && (
+            {params.pattern !== 'offset' &&
+              !(params.pattern === 'topology' && activeTopoConfig.combineMode === 'organic') && (
               <>
                 <ParamSlider
                   label="Lățime nervură (rib)"
@@ -2080,7 +2154,8 @@ export function App() {
                   onChange={(v, c) => updateParam('endmillDia', Math.max(0, v), c)}
                 />
 
-                {params.pattern !== 'offset' && params.pattern !== 'topology' && (
+                {params.pattern !== 'offset' &&
+              !(params.pattern === 'topology' && activeTopoConfig.combineMode === 'organic') && (
                   <>
                     <ParamSlider
                       label="Unghi grilă"

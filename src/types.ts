@@ -34,6 +34,8 @@ export type UnitOverride = 'auto' | 'mm' | 'in';
 
 export type TopoLoadCase = 'bending' | 'tension' | 'shear' | 'hub';
 export type TopoOverlayMode = 'none' | 'density' | 'stress';
+export type TopoCombineMode = 'combined' | 'graded' | 'organic';
+export type TopoInfillPattern = 'truss' | 'isogrid' | 'hex' | 'rect';
 
 export interface TopoConfig {
   loadCase: TopoLoadCase;
@@ -42,6 +44,9 @@ export interface TopoConfig {
   forceN: number; // total applied load magnitude in Newtons
   forceAngleDeg: number; // load direction angle offset (degrees)
   overlay: TopoOverlayMode;
+  combineMode: TopoCombineMode; // 'combined' = topology voids + stress-graded pocketing
+  infillPattern: TopoInfillPattern; // pattern used inside load-bearing zones
+  lowStressCutout: boolean; // in 'combined', hollow low-stress dead zones completely
 }
 
 export const DEFAULT_TOPO_CONFIG: TopoConfig = {
@@ -51,6 +56,9 @@ export const DEFAULT_TOPO_CONFIG: TopoConfig = {
   forceN: 250,
   forceAngleDeg: 0,
   overlay: 'stress',
+  combineMode: 'combined',
+  infillPattern: 'isogrid',
+  lowStressCutout: true,
 };
 
 export interface TopoResultData {

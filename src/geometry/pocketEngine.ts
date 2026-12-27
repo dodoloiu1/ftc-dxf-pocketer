@@ -12,6 +12,8 @@ import {
   type PocketPolygon,
   type PocketResult,
   type Pt,
+  type TopoConfig,
+  type TopoResultData,
 } from '../types';
 import { delaunayTriangulate } from './delaunay';
 import { absArea, computeBBox, ensureCCW, ensureCW, pointInPolygon } from './math';
@@ -23,6 +25,41 @@ export interface PocketExtras {
   denseZones?: DenseZone[];
   pocketEdits?: PocketEdit[];
   topoVoidLoops?: Loop[];
+  topoData?: TopoResultData | null;
+  topoConfig?: TopoConfig;
+}
+
+/** Merge matching active FEM grid cells into a smooth Clipper region (removes staircase steps) */
+function buildTopoZonePaths(
+  topo: TopoResultData,
+  predicate: (ei: number, normStress: number, dens: number) => boolean,
+  smoothRadiusMm: number
+): CPaths {
+  const { nx, ny, dx, minX, minY, activeMask, density, stress, maxStressMpa } = topo;
+  const maxS = Math.max(1e-4, maxStressMpa);
+  const rects: CPaths = [];
+  const pad = 0.08;
+  for (let iy = 0; iy < ny; iy++) {
+    for (let ix = 0; ix < nx; ix++) {
+      const ei = iy * nx + ix;
+      if (!activeMask[ei]) continue;
+      // Use sqrt stress normalization so moderate load paths stand out clearly against peak corner singularities
+      const normS = Math.sqrt(Math.max(0, stress[ei]) / maxS);
+      if (!predicate(ei, normS, density[ei])) continue;
+      const x1 = minX + ix * dx - pad;
+      const y1 = minY + iy * dx - pad;
+      const x2 = x1 + dx + pad * 2;
+      const y2 = y1 + dx + pad * 2;
+      rects.push(boxToCPath({ x1, y1, x2, y2 }));
+    }
+  }
+  if (rects.length === 0) return [];
+  const union = booleanPaths(rects, [], ClipperLib.ClipType.ctUnion);
+  if (smoothRadiusMm < 0.25 || union.length === 0) return union;
+  // Gentle morphological smooth (expand + contract) turns pixelated grid steps into organic CNC edges
+  const expanded = offsetPaths(union, smoothRadiusMm, ClipperLib.JoinType.jtRound);
+  if (expanded.length === 0) return union;
+  return offsetPaths(expanded, -smoothRadiusMm, ClipperLib.JoinType.jtRound);
 }
 
 function cleanPolygonToCPath(points: Pt[]): CPath | null {
@@ -728,26 +765,179 @@ export function computePockets(
       return pathsToExPolygons(safeRegion);
     }
     if (p.pattern === 'topology') {
-      const loops = extras.topoVoidLoops ?? [];
-      if (loops.length === 0) return [];
-      // Preserve exact even-odd nesting polarity so solid islands inside void contours
-      // are NEVER inverted into giant cutouts!
-      const rawPaths: CPaths = [];
-      for (const l of loops) {
-        if (l.length >= 3) rawPaths.push(toCPath(l));
+      const topo = extras.topoData ?? null;
+      const cfg = extras.topoConfig;
+      const combineMode = cfg?.combineMode ?? 'combined';
+      const infillPattern = cfg?.infillPattern ?? 'isogrid';
+      const lowStressCutout = cfg?.lowStressCutout ?? true;
+      const loops = extras.topoVoidLoops ?? topo?.voidLoops ?? [];
+
+      // Helper to extract exact even-odd void polygons from Marching Squares contours
+      const getVoidPaths = (): CPaths => {
+        if (loops.length === 0) return [];
+        const rawPaths: CPaths = [];
+        for (const l of loops) {
+          if (l.length >= 3) rawPaths.push(toCPath(l));
+        }
+        if (rawPaths.length === 0) return [];
+        const c = new ClipperLib.Clipper();
+        c.AddPaths(rawPaths, ClipperLib.PolyType.ptSubject, true);
+        const vp: CPaths = [];
+        c.Execute(
+          ClipperLib.ClipType.ctUnion,
+          vp,
+          ClipperLib.PolyFillType.pftEvenOdd,
+          ClipperLib.PolyFillType.pftEvenOdd
+        );
+        return vp;
+      };
+
+      // Mode 1: Pure organic SIMP topology voids
+      if (combineMode === 'organic' || !topo) {
+        const voidPaths = getVoidPaths();
+        if (voidPaths.length === 0) return [];
+        return booleanExPolygons(safeRegion, voidPaths, ClipperLib.ClipType.ctIntersection);
       }
-      if (rawPaths.length === 0) return [];
-      const c = new ClipperLib.Clipper();
-      c.AddPaths(rawPaths, ClipperLib.PolyType.ptSubject, true);
-      const voidPaths: CPaths = [];
-      c.Execute(
-        ClipperLib.ClipType.ctUnion,
-        voidPaths,
-        ClipperLib.PolyFillType.pftEvenOdd,
-        ClipperLib.PolyFillType.pftEvenOdd
-      );
-      if (voidPaths.length === 0) return [];
-      return booleanExPolygons(safeRegion, voidPaths, ClipperLib.ClipType.ctIntersection);
+
+      const smoothR = Math.max(1.5, topo.dx * 0.45);
+      const collarHalf = Math.max(1.2, p.ribWidth * 0.45);
+
+      // Mode 2: Real stress-graded CNC pocketing across the entire plate (zero giant empty holes)
+      if (combineMode === 'graded') {
+        const peakZone = buildTopoZonePaths(topo, (_, ns) => ns >= 0.78, smoothR);
+        const highZone = buildTopoZonePaths(topo, (_, ns) => ns >= 0.5 && ns < 0.78, smoothR);
+        const medZone = buildTopoZonePaths(topo, (_, ns) => ns >= 0.28 && ns < 0.5, smoothR);
+
+        // Peak stress corners stay 100% solid (reinforced hubs!)
+        const claimedPeak =
+          peakZone.length > 0 ? offsetPaths(peakZone, collarHalf * 0.5, ClipperLib.JoinType.jtRound) : [];
+        const highSafe =
+          highZone.length > 0
+            ? booleanPaths(
+                booleanPaths(safeRegion, highZone, ClipperLib.ClipType.ctIntersection),
+                claimedPeak,
+                ClipperLib.ClipType.ctDifference
+              )
+            : [];
+        const claimedHigh =
+          highZone.length > 0
+            ? booleanPaths(
+                claimedPeak,
+                offsetPaths(highZone, collarHalf, ClipperLib.JoinType.jtRound),
+                ClipperLib.ClipType.ctUnion
+              )
+            : claimedPeak;
+        const medSafe =
+          medZone.length > 0
+            ? booleanPaths(
+                booleanPaths(safeRegion, medZone, ClipperLib.ClipType.ctIntersection),
+                claimedHigh,
+                ClipperLib.ClipType.ctDifference
+              )
+            : [];
+        const claimedMed =
+          medZone.length > 0
+            ? booleanPaths(
+                claimedHigh,
+                offsetPaths(medZone, collarHalf, ClipperLib.JoinType.jtRound),
+                ClipperLib.ClipType.ctUnion
+              )
+            : claimedHigh;
+        const lowSafe =
+          claimedMed.length > 0
+            ? booleanPaths(safeRegion, claimedMed, ClipperLib.ClipType.ctDifference)
+            : safeRegion;
+
+        const out: ClipperLib.ExPolygons = [];
+        out.push(
+          ...clipWithPattern(highSafe, {
+            ...p,
+            pattern: infillPattern,
+            ribWidth: Math.min(18, Math.max(2.5, p.ribWidth * 1.45)),
+            cellSize: Math.max(14, p.cellSize * 0.86),
+          })
+        );
+        out.push(
+          ...clipWithPattern(medSafe, {
+            ...p,
+            pattern: infillPattern,
+            ribWidth: Math.max(2.0, p.ribWidth * 1.05),
+            cellSize: Math.max(14, p.cellSize),
+          })
+        );
+        out.push(
+          ...clipWithPattern(lowSafe, {
+            ...p,
+            pattern: infillPattern,
+            ribWidth: Math.max(2.0, p.ribWidth * 0.72),
+            cellSize: Math.min(95, p.cellSize * 1.28),
+          })
+        );
+        return out;
+      }
+
+      // Mode 3 (DEFAULT): COMBINED — hollow low-stress dead zones completely (true topology opt)
+      // AND pocket the heavy load-bearing A-frame/truss core with stress-graded CNC cells!
+      const voidPaths = lowStressCutout ? getVoidPaths() : [];
+      const voidClipped =
+        voidPaths.length > 0
+          ? booleanPaths(safeRegion, voidPaths, ClipperLib.ClipType.ctIntersection)
+          : [];
+      const voidCollar =
+        voidPaths.length > 0
+          ? offsetPaths(voidPaths, Math.max(2.0, p.ribWidth * 0.75), ClipperLib.JoinType.jtRound)
+          : [];
+      const coreSafe =
+        voidCollar.length > 0
+          ? booleanPaths(safeRegion, voidCollar, ClipperLib.ClipType.ctDifference)
+          : safeRegion;
+
+      // Protect peak red/orange von Mises stress concentrations inside the load-bearing core
+      const peakSolid = buildTopoZonePaths(topo, (_, ns) => ns >= 0.72, smoothR * 0.85);
+      const medHeavy = buildTopoZonePaths(topo, (_, ns) => ns >= 0.45 && ns < 0.72, smoothR * 0.85);
+
+      const coreAvailable =
+        peakSolid.length > 0
+          ? booleanPaths(coreSafe, peakSolid, ClipperLib.ClipType.ctDifference)
+          : coreSafe;
+      const coreHeavySafe =
+        medHeavy.length > 0
+          ? booleanPaths(coreAvailable, medHeavy, ClipperLib.ClipType.ctIntersection)
+          : [];
+      const coreHeavyCollar =
+        medHeavy.length > 0
+          ? offsetPaths(medHeavy, collarHalf, ClipperLib.JoinType.jtRound)
+          : [];
+      const coreStdSafe =
+        coreHeavyCollar.length > 0
+          ? booleanPaths(coreAvailable, coreHeavyCollar, ClipperLib.ClipType.ctDifference)
+          : coreAvailable;
+
+      const out: ClipperLib.ExPolygons = [];
+      if (voidClipped.length > 0) {
+        out.push(...pathsToExPolygons(voidClipped));
+      }
+      if (coreHeavySafe.length > 0) {
+        out.push(
+          ...clipWithPattern(coreHeavySafe, {
+            ...p,
+            pattern: infillPattern,
+            ribWidth: Math.min(18, Math.max(2.5, p.ribWidth * 1.28)),
+            cellSize: Math.max(14, p.cellSize * 0.88),
+          })
+        );
+      }
+      if (coreStdSafe.length > 0) {
+        out.push(
+          ...clipWithPattern(coreStdSafe, {
+            ...p,
+            pattern: infillPattern,
+            ribWidth: Math.max(2.0, p.ribWidth),
+            cellSize: Math.max(14, p.cellSize),
+          })
+        );
+      }
+      return out;
     }
     if (p.pattern === 'truss') {
       const trussCells = generateAdaptiveTrussCells(part, p);
