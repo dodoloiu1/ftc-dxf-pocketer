@@ -1734,6 +1734,93 @@ body.resizing-col * {
   margin-left: 4px;
 }
 
+/* ── 3D Lighting Control Popover ── */
+.light-popover {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 20;
+  width: 244px;
+  padding: 10px 12px;
+  border-radius: 4px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.52);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.light-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  color: var(--text-primary);
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border);
+}
+
+.light-row {
+  display: grid;
+  grid-template-columns: 72px 1fr 38px;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.light-row .vp-subbar-slider {
+  width: 100%;
+}
+
+.light-val {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-align: right;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.light-tint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-secondary);
+}
+
+.light-tints {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.light-tint-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  padding: 0;
+}
+
+.light-tint-btn.active {
+  border-color: var(--accent);
+  transform: scale(1.1);
+}
+
+.light-toggles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.light-toggles .vp-btn {
+  justify-content: center;
+  border-color: var(--border);
+}
+
 .rt-card {
   position: fixed;
   z-index: 260;

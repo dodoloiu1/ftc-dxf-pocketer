@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Box, Maximize2 } from 'lucide-react';
+import { Box, Maximize2, RotateCcw, Sun } from 'lucide-react';
 import {
   MATERIAL_PRESETS,
   type Loop,
@@ -131,6 +131,72 @@ interface Viewer3DProps {
   resetSignal: number;
 }
 
+interface LightingConfig {
+  azimuthDeg: number; // 0..360 horizontal rotation
+  elevationDeg: number; // 8..88 height above build plate
+  areaSize: number; // 120..700 distance / shadow area spread
+  keyIntensity: number; // 0.2..3.5
+  ambientIntensity: number; // 0.1..2.2
+  rimIntensity: number; // 0..1.8
+  tint: string; // hex color temperature
+  shadows: boolean;
+  showHelper: boolean;
+}
+
+const DEFAULT_LIGHTING: LightingConfig = {
+  azimuthDeg: 40,
+  elevationDeg: 48,
+  areaSize: 340,
+  keyIntensity: 1.65,
+  ambientIntensity: 0.95,
+  rimIntensity: 0.5,
+  tint: '#ffffff',
+  shadows: true,
+  showHelper: false,
+};
+
+const LIGHTING_STORAGE_KEY = 'ilc-pocketer-lighting-v1';
+
+const LIGHTING_PRESETS: Array<{ id: string; label: string; cfg: Partial<LightingConfig> }> = [
+  {
+    id: 'studio',
+    label: 'Studio',
+    cfg: { azimuthDeg: 40, elevationDeg: 48, areaSize: 340, keyIntensity: 1.65, ambientIntensity: 0.95, rimIntensity: 0.5, tint: '#ffffff', shadows: true },
+  },
+  {
+    id: 'dramatic',
+    label: 'Dramatic',
+    cfg: { azimuthDeg: 130, elevationDeg: 20, areaSize: 280, keyIntensity: 2.6, ambientIntensity: 0.35, rimIntensity: 1.05, tint: '#ffe8c8', shadows: true },
+  },
+  {
+    id: 'softbox',
+    label: 'Softbox',
+    cfg: { azimuthDeg: 35, elevationDeg: 62, areaSize: 560, keyIntensity: 1.35, ambientIntensity: 1.55, rimIntensity: 0.45, tint: '#f4f8ff', shadows: false },
+  },
+  {
+    id: 'top',
+    label: 'De sus',
+    cfg: { azimuthDeg: 0, elevationDeg: 85, areaSize: 320, keyIntensity: 2.1, ambientIntensity: 0.9, rimIntensity: 0.35, tint: '#ffffff', shadows: true },
+  },
+];
+
+const LIGHTING_TINTS: Array<{ label: string; hex: string }> = [
+  { label: 'Neutru', hex: '#ffffff' },
+  { label: 'Rece', hex: '#dceeff' },
+  { label: 'Cald', hex: '#ffe8c8' },
+  { label: 'ILC', hex: '#d8d5ff' },
+];
+
+function loadLighting(): LightingConfig {
+  try {
+    const raw = window.localStorage.getItem(LIGHTING_STORAGE_KEY);
+    if (!raw) return DEFAULT_LIGHTING;
+    return { ...DEFAULT_LIGHTING, ...(JSON.parse(raw) as Partial<LightingConfig>) };
+  } catch {
+    return DEFAULT_LIGHTING;
+  }
+}
+
 export const Viewer3D: React.FC<Viewer3DProps> = ({
   part,
   result,
@@ -140,6 +206,8 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [wireframe, setWireframe] = useState(false);
+  const [lightOpen, setLightOpen] = useState(false);
+  const [lighting, setLighting] = useState<LightingConfig>(loadLighting);
 
   const sceneRef = useRef<{
     renderer: THREE.WebGLRenderer;
@@ -148,6 +216,11 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
     controls: OrbitControls;
     partRoot: THREE.Group;
     grid: THREE.GridHelper;
+    hemi: THREE.HemisphereLight;
+    key: THREE.DirectionalLight;
+    rim: THREE.DirectionalLight;
+    lightMarker: THREE.Group;
+    lightRay: THREE.Line;
   } | null>(null);
 
   // Initialize Three.js once
@@ -212,7 +285,42 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
     partRoot.rotation.x = -Math.PI * 0.5;
     scene.add(partRoot);
 
-    sceneRef.current = { renderer, scene, camera, controls, partRoot, grid };
+    // Visual helper showing exact key light origin & direction when toggled
+    const lightMarker = new THREE.Group();
+    const bulbGeo = new THREE.SphereGeometry(7, 16, 12);
+    const bulbMat = new THREE.MeshBasicMaterial({ color: '#fde68a' });
+    const bulbMesh = new THREE.Mesh(bulbGeo, bulbMat);
+    lightMarker.add(bulbMesh);
+    const rayGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0, 0),
+    ]);
+    const rayMat = new THREE.LineDashedMaterial({
+      color: '#fde68a',
+      dashSize: 10,
+      gapSize: 6,
+      transparent: true,
+      opacity: 0.75,
+    });
+    const lightRay = new THREE.Line(rayGeo, rayMat);
+    lightMarker.visible = false;
+    lightRay.visible = false;
+    scene.add(lightMarker);
+    scene.add(lightRay);
+
+    sceneRef.current = {
+      renderer,
+      scene,
+      camera,
+      controls,
+      partRoot,
+      grid,
+      hemi,
+      key,
+      rim,
+      lightMarker,
+      lightRay,
+    };
 
     let rafId = 0;
     const animate = () => {
@@ -280,6 +388,61 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetSignal]);
+
+  // Live-update lights & persist lighting config without rebuilding geometry
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LIGHTING_STORAGE_KEY, JSON.stringify(lighting));
+    } catch {
+      // ignore
+    }
+    const ctx = sceneRef.current;
+    if (!ctx) return;
+
+    const az = (lighting.azimuthDeg * Math.PI) / 180;
+    const el = (lighting.elevationDeg * Math.PI) / 180;
+    const dist = lighting.areaSize;
+    const cosEl = Math.cos(el);
+    const kx = dist * cosEl * Math.sin(az);
+    const ky = dist * Math.sin(el);
+    const kz = dist * cosEl * Math.cos(az);
+
+    ctx.key.position.set(kx, ky, kz);
+    ctx.key.intensity = lighting.keyIntensity;
+    ctx.key.color.set(lighting.tint);
+    ctx.key.castShadow = lighting.shadows;
+    const frustum = Math.max(160, lighting.areaSize * 0.8);
+    ctx.key.shadow.camera.left = -frustum;
+    ctx.key.shadow.camera.right = frustum;
+    ctx.key.shadow.camera.top = frustum;
+    ctx.key.shadow.camera.bottom = -frustum;
+    ctx.key.shadow.camera.far = Math.max(900, dist * 3.2);
+    ctx.key.shadow.camera.updateProjectionMatrix();
+
+    ctx.hemi.intensity = lighting.ambientIntensity;
+    ctx.hemi.color.set(lighting.tint);
+
+    // Opposite rim light for crisp metallic silhouette edge separation
+    const rAz = az + Math.PI;
+    ctx.rim.position.set(
+      dist * 0.9 * Math.sin(rAz),
+      Math.max(70, dist * 0.35),
+      dist * 0.9 * Math.cos(rAz)
+    );
+    ctx.rim.intensity = lighting.rimIntensity;
+
+    ctx.renderer.shadowMap.enabled = lighting.shadows;
+    ctx.lightMarker.position.set(kx * 0.72, ky * 0.72, kz * 0.72);
+    ctx.lightMarker.visible = lighting.showHelper;
+    ctx.lightRay.visible = lighting.showHelper;
+    if (lighting.showHelper) {
+      const rayAttr = ctx.lightRay.geometry.getAttribute('position') as THREE.BufferAttribute;
+      rayAttr.setXYZ(0, kx * 0.72, ky * 0.72, kz * 0.72);
+      rayAttr.setXYZ(1, 0, params.thickness * 0.5, 0);
+      rayAttr.needsUpdate = true;
+      ctx.lightRay.computeLineDistances();
+    }
+  }, [lighting, params.thickness]);
 
   // Sync background & grid colors with Dark / Light theme
   useEffect(() => {
@@ -382,6 +545,14 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
         <span className="vp-title">3D STL</span>
         <div className="vp-tools">
           <button
+            className={`vp-btn ${lightOpen ? 'active' : ''}`}
+            onClick={() => setLightOpen((v) => !v)}
+            title="Setări iluminare 3D (direcție, zonă, intensitate, umbre)"
+          >
+            <Sun size={12} strokeWidth={1.6} />
+            <span>Lumină</span>
+          </button>
+          <button
             className={`vp-btn ${wireframe ? 'active' : ''}`}
             onClick={() => setWireframe((v) => !v)}
             title="Comută wireframe"
@@ -408,7 +579,148 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
         </div>
       </div>
 
-      <div ref={mountRef} className="vp-stage" />
+      <div ref={mountRef} className="vp-stage">
+        {lightOpen && (
+          <div className="light-popover" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="light-pop-head">
+              <span>Iluminare 3D</span>
+              <button
+                className="reset-link"
+                onClick={() => setLighting(DEFAULT_LIGHTING)}
+                title="Resetează iluminarea la valorile Studio"
+              >
+                <RotateCcw size={10} /> Reset
+              </button>
+            </div>
+
+            <div className="chip-row">
+              {LIGHTING_PRESETS.map((pr) => (
+                <button
+                  key={pr.id}
+                  className="chip"
+                  onClick={() => setLighting((prev) => ({ ...prev, ...pr.cfg }))}
+                >
+                  {pr.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="light-row">
+              <span>Direcție</span>
+              <input
+                type="range"
+                className="vp-subbar-slider"
+                min={0}
+                max={360}
+                step={5}
+                value={lighting.azimuthDeg}
+                onChange={(e) => setLighting((p) => ({ ...p, azimuthDeg: parseFloat(e.target.value) }))}
+              />
+              <span className="light-val">{Math.round(lighting.azimuthDeg)}°</span>
+            </div>
+
+            <div className="light-row">
+              <span>Înălțime</span>
+              <input
+                type="range"
+                className="vp-subbar-slider"
+                min={8}
+                max={88}
+                step={2}
+                value={lighting.elevationDeg}
+                onChange={(e) => setLighting((p) => ({ ...p, elevationDeg: parseFloat(e.target.value) }))}
+              />
+              <span className="light-val">{Math.round(lighting.elevationDeg)}°</span>
+            </div>
+
+            <div className="light-row">
+              <span>Zonă / Rază</span>
+              <input
+                type="range"
+                className="vp-subbar-slider"
+                min={120}
+                max={700}
+                step={20}
+                value={lighting.areaSize}
+                onChange={(e) => setLighting((p) => ({ ...p, areaSize: parseFloat(e.target.value) }))}
+              />
+              <span className="light-val">{Math.round(lighting.areaSize)}</span>
+            </div>
+
+            <div className="light-row">
+              <span>Key</span>
+              <input
+                type="range"
+                className="vp-subbar-slider"
+                min={0.2}
+                max={3.5}
+                step={0.05}
+                value={lighting.keyIntensity}
+                onChange={(e) => setLighting((p) => ({ ...p, keyIntensity: parseFloat(e.target.value) }))}
+              />
+              <span className="light-val">{lighting.keyIntensity.toFixed(2)}</span>
+            </div>
+
+            <div className="light-row">
+              <span>Ambient</span>
+              <input
+                type="range"
+                className="vp-subbar-slider"
+                min={0.1}
+                max={2.2}
+                step={0.05}
+                value={lighting.ambientIntensity}
+                onChange={(e) => setLighting((p) => ({ ...p, ambientIntensity: parseFloat(e.target.value) }))}
+              />
+              <span className="light-val">{lighting.ambientIntensity.toFixed(2)}</span>
+            </div>
+
+            <div className="light-row">
+              <span>Contur (Rim)</span>
+              <input
+                type="range"
+                className="vp-subbar-slider"
+                min={0}
+                max={1.8}
+                step={0.05}
+                value={lighting.rimIntensity}
+                onChange={(e) => setLighting((p) => ({ ...p, rimIntensity: parseFloat(e.target.value) }))}
+              />
+              <span className="light-val">{lighting.rimIntensity.toFixed(2)}</span>
+            </div>
+
+            <div className="light-tint-row">
+              <span>Tint</span>
+              <div className="light-tints">
+                {LIGHTING_TINTS.map((t) => (
+                  <button
+                    key={t.hex}
+                    className={`light-tint-btn ${lighting.tint === t.hex ? 'active' : ''}`}
+                    style={{ background: t.hex }}
+                    title={t.label}
+                    onClick={() => setLighting((p) => ({ ...p, tint: t.hex }))}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="light-toggles">
+              <button
+                className={`vp-btn ${lighting.shadows ? 'active' : ''}`}
+                onClick={() => setLighting((p) => ({ ...p, shadows: !p.shadows }))}
+              >
+                Umbre
+              </button>
+              <button
+                className={`vp-btn ${lighting.showHelper ? 'active' : ''}`}
+                onClick={() => setLighting((p) => ({ ...p, showHelper: !p.showHelper }))}
+              >
+                Indicator 3D
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="vp-footer">
         <span className="legend-item">LMB: Rotire</span>
