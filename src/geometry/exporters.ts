@@ -136,8 +136,25 @@ export function buildPocketedDXF(part: ParsedPart, result: PocketResult): string
   return `${header}\n${tables}\n${body}\n`;
 }
 
+function cleanShapeLoop(raw: Loop, tol = 0.01): Loop {
+  const out: Loop = [];
+  for (const p of raw) {
+    const prev = out[out.length - 1];
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > tol) {
+      out.push(p);
+    }
+  }
+  while (
+    out.length > 2 &&
+    Math.hypot(out[out.length - 1].x - out[0].x, out[out.length - 1].y - out[0].y) <= tol
+  ) {
+    out.pop();
+  }
+  return out;
+}
+
 function loopToShape(outer: Loop, holes: Loop[]): THREE.Shape {
-  const ccw = ensureCCW(outer);
+  const ccw = ensureCCW(cleanShapeLoop(outer));
   const shape = new THREE.Shape();
   shape.moveTo(ccw[0].x, ccw[0].y);
   for (let i = 1; i < ccw.length; i++) {
@@ -146,7 +163,7 @@ function loopToShape(outer: Loop, holes: Loop[]): THREE.Shape {
   shape.closePath();
 
   for (const h of holes) {
-    const cw = ensureCW(h);
+    const cw = ensureCW(cleanShapeLoop(h));
     if (cw.length < 3) continue;
     const path = new THREE.Path();
     path.moveTo(cw[0].x, cw[0].y);

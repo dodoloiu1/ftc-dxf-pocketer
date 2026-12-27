@@ -4,12 +4,65 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Box, Maximize2 } from 'lucide-react';
 import {
   MATERIAL_PRESETS,
+  type Loop,
   type ParsedPart,
+  type PartRegion,
   type PocketParams,
   type PocketResult,
 } from '../types';
 import { buildPocketed3DGroup } from '../geometry/exporters';
 import { RichTooltip } from './RichTooltip';
+
+/**
+ * Build crisp CAD feature-edge lines directly from exact 2D boundary loops.
+ * Eliminates spurious horizontal triangulation/bridge-edge lines produced by
+ * THREE.EdgesGeometry on coplanar Earcut-triangulated plates with many holes.
+ */
+function buildCleanCadEdgeGeometry(
+  regions: PartRegion[],
+  z0: number,
+  z1: number,
+  creaseDeg = 26
+): THREE.BufferGeometry {
+  const verts: number[] = [];
+  const cosCrease = Math.cos((creaseDeg * Math.PI) / 180);
+
+  const pushLoop = (loop: Loop) => {
+    const n = loop.length;
+    if (n < 3) return;
+    for (let i = 0; i < n; i++) {
+      const a = loop[i];
+      const b = loop[(i + 1) % n];
+      const prev = loop[(i - 1 + n) % n];
+      // Bottom rim
+      verts.push(a.x, a.y, z0, b.x, b.y, z0);
+      // Top rim
+      verts.push(a.x, a.y, z1, b.x, b.y, z1);
+      // Vertical crease edge only at real sharp corners
+      const d1x = a.x - prev.x;
+      const d1y = a.y - prev.y;
+      const d2x = b.x - a.x;
+      const d2y = b.y - a.y;
+      const l1 = Math.hypot(d1x, d1y);
+      const l2 = Math.hypot(d2x, d2y);
+      if (l1 > 1e-4 && l2 > 1e-4) {
+        const dot = (d1x * d2x + d1y * d2y) / (l1 * l2);
+        if (dot < cosCrease) {
+          verts.push(a.x, a.y, z0, a.x, a.y, z1);
+        }
+      }
+    }
+  };
+
+  for (const reg of regions) {
+    pushLoop(reg.outer);
+    for (const h of reg.holes) pushLoop(h);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  return geo;
+}
 
 interface Viewer3DProps {
   part: ParsedPart;
@@ -224,24 +277,32 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
 
     const plateGroup = buildPocketed3DGroup(part, result, params, mat);
 
-    // Add crisp CAD feature edge outlines
+    // Add crisp CAD feature edge outlines directly from exact 2D boundary loops
+    // (avoids spurious Earcut bridge-edge seams drawn by THREE.EdgesGeometry!)
     if (!wireframe) {
       const edgeMat = new THREE.LineBasicMaterial({
         color: preset.id === 'carbon' ? '#64748b' : '#1e293b',
         transparent: true,
         opacity: 0.55,
       });
-      const edgesToAdd: Array<{ parent: THREE.Object3D; lines: THREE.LineSegments }> = [];
-      plateGroup.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          const edges = new THREE.EdgesGeometry(obj.geometry, 26);
-          const lines = new THREE.LineSegments(edges, edgeMat);
-          edgesToAdd.push({ parent: obj, lines });
-        }
-      });
-      for (const item of edgesToAdd) {
-        item.parent.add(item.lines);
+      const thickness = Math.max(0.2, params.thickness);
+      const isThrough = params.mode === 'through' || params.pocketDepth >= thickness - 0.05;
+      const pocketDepth = isThrough
+        ? thickness
+        : Math.max(0.1, Math.min(params.pocketDepth, thickness - 0.1));
+      const floorThickness = isThrough ? 0 : thickness - pocketDepth;
+
+      if (!isThrough) {
+        const floorEdges = buildCleanCadEdgeGeometry(part.regions, 0, floorThickness, 26);
+        plateGroup.add(new THREE.LineSegments(floorEdges, edgeMat));
       }
+      const topEdges = buildCleanCadEdgeGeometry(
+        result.solidAfter,
+        floorThickness,
+        isThrough ? thickness : floorThickness + pocketDepth,
+        26
+      );
+      plateGroup.add(new THREE.LineSegments(topEdges, edgeMat));
     }
 
     ctx.partRoot.add(plateGroup);
