@@ -180,7 +180,7 @@ function makePocketKey(outer: Loop): string {
 }
 
 const SCALE = 1000; // 1 micron precision
-const ARC_TOLERANCE = 0.025 * SCALE; // silky-smooth CNC fillet arcs
+const ARC_TOLERANCE = 0.008 * SCALE; // high-res 8 µm CNC fillet arcs (~12-16 segments per corner)
 
 type CPath = ClipperLib.IntPoint[];
 type CPaths = CPath[];
@@ -635,7 +635,7 @@ function applyCornerFilletEx(
 }
 
 function cleanLoop(path: CPath, isOuter: boolean): Loop | null {
-  const cleaned = ClipperLib.Clipper.CleanPolygon(path, 0.025 * SCALE);
+  const cleaned = ClipperLib.Clipper.CleanPolygon(path, 0.008 * SCALE);
   const src = cleaned.length >= 3 ? cleaned : path;
   if (src.length < 3) return null;
   const loop = fromCPath(src);

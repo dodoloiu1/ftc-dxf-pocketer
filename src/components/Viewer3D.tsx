@@ -14,6 +14,65 @@ import { buildPocketed3DGroup } from '../geometry/exporters';
 import { RichTooltip } from './RichTooltip';
 
 /**
+ * Smooth vertex normals on curved vertical extruded side walls (preserving razor-sharp
+ * flat top/bottom caps and sharp corner creases > creaseDeg) for studio CAD shading.
+ */
+function smoothSideWallNormals(geo: THREE.BufferGeometry, creaseDeg = 38): void {
+  const pos = geo.getAttribute('position');
+  const norm = geo.getAttribute('normal');
+  if (!pos || !norm) return;
+  const cosLimit = Math.cos((creaseDeg * Math.PI) / 180);
+  const keyOf = (i: number) =>
+    `${Math.round(pos.getX(i) * 100)},${Math.round(pos.getY(i) * 100)},${Math.round(pos.getZ(i) * 100)}`;
+
+  // Group side-wall vertex indices sharing the exact same 3D position
+  const buckets = new Map<string, number[]>();
+  for (let i = 0; i < pos.count; i++) {
+    if (Math.abs(norm.getZ(i)) > 0.2) continue; // keep top/bottom caps perfectly flat
+    const k = keyOf(i);
+    const arr = buckets.get(k);
+    if (arr) arr.push(i);
+    else buckets.set(k, [i]);
+  }
+
+  const origNx = new Float32Array(pos.count);
+  const origNy = new Float32Array(pos.count);
+  const origNz = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    origNx[i] = norm.getX(i);
+    origNy[i] = norm.getY(i);
+    origNz[i] = norm.getZ(i);
+  }
+
+  for (const idxs of buckets.values()) {
+    if (idxs.length < 2) continue;
+    for (let a = 0; a < idxs.length; a++) {
+      const ia = idxs[a];
+      const nax = origNx[ia];
+      const nay = origNy[ia];
+      const naz = origNz[ia];
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (let b = 0; b < idxs.length; b++) {
+        const ib = idxs[b];
+        const dot = nax * origNx[ib] + nay * origNy[ib] + naz * origNz[ib];
+        if (dot >= cosLimit) {
+          sx += origNx[ib];
+          sy += origNy[ib];
+          sz += origNz[ib];
+        }
+      }
+      const len = Math.hypot(sx, sy, sz);
+      if (len > 1e-6) {
+        norm.setXYZ(ia, sx / len, sy / len, sz / len);
+      }
+    }
+  }
+  norm.needsUpdate = true;
+}
+
+/**
  * Build crisp CAD feature-edge lines directly from exact 2D boundary loops.
  * Eliminates spurious horizontal triangulation/bridge-edge lines produced by
  * THREE.EdgesGeometry on coplanar Earcut-triangulated plates with many holes.
@@ -276,6 +335,15 @@ export const Viewer3D: React.FC<Viewer3DProps> = ({
     });
 
     const plateGroup = buildPocketed3DGroup(part, result, params, mat);
+
+    // Smooth curved vertical fillet & hole normals while keeping flat faces & sharp corners crisp
+    if (!wireframe) {
+      plateGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          smoothSideWallNormals(obj.geometry, 38);
+        }
+      });
+    }
 
     // Add crisp CAD feature edge outlines directly from exact 2D boundary loops
     // (avoids spurious Earcut bridge-edge seams drawn by THREE.EdgesGeometry!)

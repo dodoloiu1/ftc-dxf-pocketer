@@ -50,7 +50,7 @@ function sampleArc(cx: number, cy: number, r: number, startRad: number, endRad: 
   let sweep = endRad - startRad;
   while (sweep <= 0) sweep += Math.PI * 2;
   if (sweep > Math.PI * 2 - 1e-6) sweep = Math.PI * 2;
-  const steps = Math.max(6, Math.ceil((sweep / (Math.PI * 0.5)) * 12));
+  const steps = Math.max(10, Math.ceil((sweep / (Math.PI * 0.5)) * 20));
   const pts: Pt[] = [];
   for (let i = 0; i <= steps; i++) {
     const a = startRad + (sweep * i) / steps;
@@ -314,7 +314,7 @@ export function parseDxfString(
     switch (ent.type) {
       case 'CIRCLE': {
         if (ent.center && ent.radius && ent.radius > 0) {
-          closedLoops.push(circleLoop(ent.center.x, ent.center.y, ent.radius, 56));
+          closedLoops.push(circleLoop(ent.center.x, ent.center.y, ent.radius, 72));
         }
         break;
       }
@@ -337,7 +337,7 @@ export function parseDxfString(
           const v2 = verts[(i + 1) % verts.length];
           const bulge = v1.bulge ?? 0;
           if (Math.abs(bulge) > 1e-6) {
-            pts.push(...tessellateBulge(v1, v2, bulge, 10));
+            pts.push(...tessellateBulge(v1, v2, bulge, 16));
           } else {
             pts.push({ x: v1.x, y: v1.y });
           }
